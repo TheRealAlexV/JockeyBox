@@ -14,16 +14,17 @@ namespace JockeyBox.Lyrics;
 /// Orchestrates the provider chain and caches successful results on disk so a
 /// track only ever hits the network once.
 ///
-/// The chain is compile-time order in <see cref="BuildDefaultProviders"/> and
-/// runs in tiers: the user's own .lrc sidecar first (it is authoritative), then
-/// the word-capable services (lrcmux, Better Lyrics, Unison), then the
-/// line-level fallbacks (Spotify Color Lyrics, self-hosted spotify-lyrics-api,
-/// LRCLIB), and last the unofficial scraped sources (NetEase, Kugou, Shazam),
-/// which only fire when every licensed and community source has missed.
+/// The chain and its order are exactly the list in
+/// <see cref="BuildDefaultProviders"/>. It runs in tiers: the user's own .lrc
+/// sidecar first (it is authoritative), then the word-capable services, then
+/// the line-level fallbacks, and last the unofficial scraped sources, which
+/// only fire when every licensed and community source has missed. The
+/// membership of each tier lives in that list, not here, so it cannot drift.
 ///
-/// Order within a tier is deliberate: lrcmux needs only artist/title (so it
-/// covers Spotify imports), Better Lyrics gives Apple syllable timings, and
-/// Unison needs a YouTube id from the download ledger.
+/// Order within a tier is deliberate: each service is placed where its inputs
+/// and timing quality put it (artist/title coverage for Spotify imports, Apple
+/// syllable timings, a YouTube id from the download ledger), so reordering them
+/// changes which source wins.
 ///
 /// Results are cached per provider id, so the user can switch a track to a
 /// different source without the old document winning the race.

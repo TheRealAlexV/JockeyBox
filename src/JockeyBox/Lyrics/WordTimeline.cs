@@ -2,8 +2,8 @@ namespace JockeyBox.Lyrics;
 
 /// <summary>
 /// Builds estimated, word-level timings for lyrics that only carry line-level
-/// timing (all four current providers: .lrc sidecar, Spotify Color Lyrics,
-/// self-hosted spotify-lyrics-api, LRCLIB).
+/// timing (every provider in <see cref="LyricsService.SourceIds"/> that is not
+/// already word-capable).
 /// <para>
 /// Everything here is deterministic and allocation-sane for a 200-line
 /// document: no LINQ in the per-line loop, one array per line.

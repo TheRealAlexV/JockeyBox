@@ -454,8 +454,9 @@ public class AppSettings
 
     /// <summary>
     /// Per-track preferred lyrics provider id, keyed by
-    /// <c>TrackEntry.RelativeKey</c> (values: "lrc", "spotify-color",
-    /// "spotify-api", "lrclib"). Missing key = use the default chain.
+    /// <c>TrackEntry.RelativeKey</c>. A value is one of the ids in
+    /// <see cref="JockeyBox.Lyrics.LyricsService.SourceIds"/>; missing key = use
+    /// the default chain.
     /// </summary>
     public Dictionary<string, string> LyricsSourceByTrack { get; set; } = new();
 

@@ -7,7 +7,7 @@ namespace JockeyBox.Lyrics;
 internal readonly record struct LyricsCandidate(string Title, string Artist, TimeSpan Duration);
 
 /// <summary>
-/// Shared hit selection for the scraped sources (NetEase, Kugou). Their search
+/// Shared hit selection for the unofficial scraped sources. Their search
 /// endpoints return whatever the service thinks is close, so the pick has to be
 /// conservative: a wrong-song lyric is worse than no lyric. The duration gate
 /// reuses <see cref="LyricsService.OverrunTolerance"/> so "different edit of the

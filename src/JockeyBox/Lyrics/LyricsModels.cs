@@ -46,10 +46,10 @@ public class LyricsDocument
     public required string Source { get; init; }
 
     /// <summary>
-    /// Stable provider id ("lrc", "lrcmux", "betterlyrics", "unison",
-    /// "spotify-color", "spotify-api", "lrclib"), used for per-source caching and
-    /// for remembering a user's pick per track. Empty only for documents restored
-    /// from a pre-source-id cache file.
+    /// Stable provider id, one of the ids in <see cref="LyricsService.SourceIds"/>
+    /// (which reflects the compile-time chain in <c>BuildDefaultProviders</c>), used
+    /// for per-source caching and for remembering a user's pick per track. Empty
+    /// only for documents restored from a pre-source-id cache file.
     /// </summary>
     public string SourceId { get; init; } = "";
 

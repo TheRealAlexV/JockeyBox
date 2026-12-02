@@ -33,14 +33,15 @@ Built with **.NET 8 / WPF / NAudio** - compiled on WSL, runs on Windows 10/11.
   the instrumental into the Karaoke folder at the same relative path.
   Generation runs in a background queue with live progress in the browser row;
   the first use walks you through a one-click engine install.
-- **Lyrics** - resolved per track from four sources, in priority order:
-  1. A `.lrc` sidecar file next to the audio file
-  2. **Spotify Color Lyrics** — direct from Spotify's internal API using your
-     OAuth token (no self-hosted server needed). Just click "Login with Spotify"
-     in Settings and authorize your account — lyrics work immediately.
-  3. Your self-hosted [spotify-lyrics-api](https://github.com/akashrchandran/spotify-lyrics-api)
-     (optional — only if you have it running with an SP_DC cookie)
-  4. [LRCLIB](https://lrclib.net) — free, zero configuration
+- **Lyrics** - resolved per track by a provider chain: a `.lrc` sidecar next to
+  the audio file wins first, then word-timed services, then line-level
+  fallbacks (including your optional self-hosted
+  [spotify-lyrics-api](https://github.com/akashrchandran/spotify-lyrics-api)
+  with an SP_DC cookie and [LRCLIB](https://lrclib.net)), and finally
+  unofficial scraped sources. **Spotify Color Lyrics** reads Spotify's internal
+  API with your OAuth token: click "Login with Spotify" in Settings and lyrics
+  work immediately. The authoritative order and membership live in
+  `LyricsService.BuildDefaultProviders`; the list above is not exhaustive.
   Line-synced lyrics scroll and highlight against the master playback clock.
 - **Spotify and YouTube** - browse Spotify playlists and Liked Songs, search and
   import YouTube videos, playlists and channels, download into the Music folder
@@ -221,7 +222,7 @@ at your library, then pick each deck's output device. Settings persist in
 
 ## Lyrics configuration (optional)
 
-Out of the box lyrics come from LRCLIB (no setup). For the Spotify pipeline:
+Out of the box the chain needs no setup (LRCLIB is the final line-level fallback). For the Spotify pipeline:
 
 1. Deploy the API: `cd deploy && echo "SP_DC=your_sp_dc_cookie" > .env && docker compose up -d`
    (get `sp_dc` from open.spotify.com cookies while logged in).
@@ -251,7 +252,7 @@ src/JockeyBox/
   Audio/      AudioDeck, SyncTransport (master clock), DeviceService,
               SilencePrependSampleProvider (sample-accurate delay)
   Library/    LibraryScanner (pairing), TagCache, LibraryWatcher
-  Lyrics/     LyricsService + providers (sidecar / spotify-lyrics-api / LRCLIB),
+  Lyrics/     LyricsService + provider chain (see BuildDefaultProviders),
               LrcParser
   ViewModels/ MainViewModel, DeckViewModel (MVVM, CommunityToolkit)
   Views/      MainWindow, SettingsWindow
