@@ -52,6 +52,8 @@ public class LyricsService
         new SpotifyColorLyricsProvider(http, settings),
         new SpotifyLyricsApiProvider(http, settings),
         new LrclibProvider(http),
+        new NetEaseProvider(http),
+        new KugouProvider(http),
     };
 
     private readonly List<ILyricsProvider> _providers;
