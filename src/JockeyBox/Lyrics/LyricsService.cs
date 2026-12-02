@@ -11,16 +11,19 @@ using JockeyBox.Tools;
 namespace JockeyBox.Lyrics;
 
 /// <summary>
-/// Orchestrates the provider chain (local .lrc sidecar -> lrcmux -> Better Lyrics
-/// -> Unison -> Spotify Color Lyrics -> self-hosted spotify-lyrics-api -> LRCLIB)
-/// and caches successful results on disk so a track only ever hits the network
-/// once.
+/// Orchestrates the provider chain and caches successful results on disk so a
+/// track only ever hits the network once.
 ///
-/// Order rationale: word-capable sources win for karaoke, but a hand-made .lrc
-/// sidecar stays first because it is authoritative. Among the word sources,
-/// lrcmux needs only artist/title (so it covers Spotify imports), Better Lyrics
-/// gives Apple syllable timings, and Unison needs a YouTube id from the download
-/// ledger. The line-level sources are the fallback.
+/// The chain is compile-time order in <see cref="BuildDefaultProviders"/> and
+/// runs in tiers: the user's own .lrc sidecar first (it is authoritative), then
+/// the word-capable services (lrcmux, Better Lyrics, Unison), then the
+/// line-level fallbacks (Spotify Color Lyrics, self-hosted spotify-lyrics-api,
+/// LRCLIB), and last the unofficial scraped sources (NetEase, Kugou, Shazam),
+/// which only fire when every licensed and community source has missed.
+///
+/// Order within a tier is deliberate: lrcmux needs only artist/title (so it
+/// covers Spotify imports), Better Lyrics gives Apple syllable timings, and
+/// Unison needs a YouTube id from the download ledger.
 ///
 /// Results are cached per provider id, so the user can switch a track to a
 /// different source without the old document winning the race.
@@ -54,6 +57,7 @@ public class LyricsService
         new LrclibProvider(http),
         new NetEaseProvider(http),
         new KugouProvider(http),
+        new ShazamProvider(http),
     };
 
     private readonly List<ILyricsProvider> _providers;
@@ -67,7 +71,7 @@ public class LyricsService
 
     /// <summary>
     /// Test/embedding seam: an explicit provider list and cache directory. Passing
-    /// null for either keeps the production default (the seven-provider chain in
+    /// null for either keeps the production default (the compile-time chain in
     /// <see cref="BuildDefaultProviders"/>, cache under %APPDATA%).
     /// </summary>
     internal LyricsService(
