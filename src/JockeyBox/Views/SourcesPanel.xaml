@@ -52,7 +52,7 @@
             <Border Grid.Row="4" Panel.ZIndex="10" VerticalAlignment="Top"
                     Margin="0,20,0,0"
                     Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="12,6"
+                    BorderThickness="1" CornerRadius="8" Padding="12,12,12,0"
                     Visibility="{Binding ShowStripControls, Converter={StaticResource BoolToVisibility}}">
                 <!-- No height cap: 196 px hid 535 px of rack inside an 817 px pane while
                      the rest of the pane sat empty. The rack now sizes to its content
@@ -205,9 +205,6 @@
                                         <TextBlock Text="FILTERS (Hz)" Style="{StaticResource RackGroupTitle}"/>
                                         <DockPanel Style="{StaticResource RackRow}">
                                             <TextBlock Text="HP" Style="{StaticResource RackRowLabel}"/>
-                                            <ToggleButton Style="{StaticResource RackBandGate}" Margin="0,0,6,0"
-                                                          IsChecked="{Binding HighPassOn, Mode=TwoWay}"
-                                                          AutomationProperties.Name="High-pass on"/>
                                             <!-- Empty unit gutter: the group title already says Hz, and
                                                  the gutter keeps the slider on the same x as LP's. -->
                                             <TextBlock Style="{StaticResource RackUnit}"/>
@@ -216,26 +213,37 @@
                                                     Tag="hp.freq" PreviewMouseLeftButtonDown="OnStripValueDoubleClick"
                                                     Value="{Binding HighPassSlider, Mode=TwoWay}"
                                                     AutomationProperties.Name="High-pass corner"/>
+                                            <!-- The band switch closes the row. In front of the value it
+                                                 cost 34 px and pushed the fader to x 217, 43 px right of the
+                                                 column every other fader uses: the pre-fader budget is 81 px
+                                                 (label 30 + unit 14 + value 34) and the chip needs 34 of its
+                                                 own, so it cannot sit inside that line. Here it lands 8 px
+                                                 after the track at x 235, still clear of the 190 px group. -->
+                                            <ToggleButton Style="{StaticResource RackBandGate}" Margin="8,0,0,0"
+                                                          HorizontalAlignment="Left"
+                                                          IsChecked="{Binding HighPassOn, Mode=TwoWay}"
+                                                          AutomationProperties.Name="High-pass on"/>
                                         </DockPanel>
                                         <!-- 6 px above from the pair gap and 6 px below so the
                                              row is not left flush against the GATE header: a
                                              solid switch ends a group harder than text does. -->
                                         <DockPanel Style="{StaticResource RackRow}" Margin="0,6,0,6">
                                             <TextBlock Text="LP" Style="{StaticResource RackRowLabel}"/>
-                                            <ToggleButton Style="{StaticResource RackBandGate}" Margin="0,0,6,0"
-                                                          IsChecked="{Binding LowPassOn, Mode=TwoWay}"
-                                                          AutomationProperties.Name="Low-pass on"/>
                                             <TextBlock Style="{StaticResource RackUnit}"/>
                                             <TextBlock Text="{Binding LowPassHz, StringFormat={}{0:0}}" Style="{StaticResource RackValue}"/>
                                             <Slider Width="56" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05"
                                                     Tag="lp.freq" PreviewMouseLeftButtonDown="OnStripValueDoubleClick"
                                                     Value="{Binding LowPassSlider, Mode=TwoWay}"
                                                     AutomationProperties.Name="Low-pass corner"/>
+                                            <ToggleButton Style="{StaticResource RackBandGate}" Margin="8,0,0,0"
+                                                          HorizontalAlignment="Left"
+                                                          IsChecked="{Binding LowPassOn, Mode=TwoWay}"
+                                                          AutomationProperties.Name="Low-pass on"/>
                                         </DockPanel>
                                     </StackPanel>
 
                                     <!-- Gate: off is neutral, so the pill reads OFF on a fresh strip. -->
-                                    <StackPanel Width="290" Margin="0,0,10,2">
+                                    <StackPanel Width="366" Margin="0,0,0,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -276,7 +284,7 @@
                                                 </DockPanel>
                                             </StackPanel>
 
-                                            <StackPanel Grid.Column="1">
+                                            <StackPanel Grid.Column="1" Margin="87,0,0,0">
                                                 <DockPanel Style="{StaticResource RackRow}" Tag="gate.release" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                                     <TextBlock Text="REL" Style="{StaticResource RackRowLabel}"/>
                                                     <TextBlock Text="ms" Style="{StaticResource RackUnit}"/>
@@ -303,7 +311,7 @@
                                     </StackPanel>
 
                                     <!-- Compressor. -->
-                                    <StackPanel Width="290" Margin="0,0,10,2">
+                                    <StackPanel Width="366" Margin="0,0,0,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -344,7 +352,7 @@
                                                 </DockPanel>
                                             </StackPanel>
 
-                                            <StackPanel Grid.Column="1">
+                                            <StackPanel Grid.Column="1" Margin="87,0,0,0">
                                                 <DockPanel Style="{StaticResource RackRow}" Tag="comp.attack" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                                     <TextBlock Text="ATK" Style="{StaticResource RackRowLabel}"/>
                                                     <TextBlock Text="ms" Style="{StaticResource RackUnit}"/>
@@ -384,7 +392,7 @@
                                          band is two ordinary rows whose bounds come from each other:
                                          LO's maximum is HI's position and HI's minimum is LO's, which
                                          stops the pair crossing without inventing a control. -->
-                                    <StackPanel Width="290" Margin="0,0,10,2">
+                                    <StackPanel Width="366" Margin="0,0,0,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -440,7 +448,7 @@
 
                                             <!-- How fast it moves, and which band it listens to. The band's
                                                  two bounds are each slider's limit, so the pair cannot cross. -->
-                                            <StackPanel Grid.Column="1">
+                                            <StackPanel Grid.Column="1" Margin="87,0,0,0">
                                                 <TextBlock Text="TIMING" Style="{StaticResource RackCaption}" Margin="0,4,0,0"/>
                                                 <DockPanel Style="{StaticResource RackRow}" Tag="deess.attack" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                                     <TextBlock Text="ATT" Style="{StaticResource RackRowLabel}"/>

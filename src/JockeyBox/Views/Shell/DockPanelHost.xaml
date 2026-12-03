@@ -14,7 +14,9 @@
             </Grid.ColumnDefinitions>
 
             <DockPanel Grid.Column="0">
-                <DockPanel DockPanel.Dock="Top" Margin="8,6,6,4" LastChildFill="False">
+                <!-- Right inset 10 rather than 6 so the close button ends on the rack card's
+                     right border (x 473) instead of 4 px past it. -->
+                <DockPanel DockPanel.Dock="Top" Margin="8,6,10,4" LastChildFill="False">
                     <TextBlock x:Name="Caption" DockPanel.Dock="Left" Text=""
                                FontSize="10" FontWeight="Bold"
                                Foreground="{StaticResource TextDimBrush}"
@@ -44,9 +46,22 @@
                 <Thumb.Template>
                     <ControlTemplate TargetType="Thumb">
                         <Border Background="Transparent">
-                            <Border Width="1" Background="{StaticResource BorderBrush}"
-                                    HorizontalAlignment="Center"/>
+                            <!-- The grip is the 1 px line that was showing at rest as a
+                                 stray rule 2 px inside the panel border; scans read it as
+                                 (33,37,45) from y 90 to the bottom. It now marks the handle
+                                 only while the pointer is on it or a drag is running. The
+                                 4 px drag zone and the SizeWE cursor are unchanged. -->
+                            <Border x:Name="Grip" Width="1" Background="{StaticResource BorderBrush}"
+                                    HorizontalAlignment="Center" Opacity="0"/>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Grip" Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Grip" Property="Opacity" Value="1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Thumb.Template>
             </Thumb>
