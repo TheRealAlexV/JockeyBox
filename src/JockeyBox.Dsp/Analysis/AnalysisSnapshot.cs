@@ -52,7 +52,11 @@ public readonly struct AnalysisSnapshot
         double limiterGainReductionMeanDb = double.NaN,
         double limiterGainReductionPeakDb = double.NaN,
         double gateOpenRatio = double.NaN,
-        bool stageStateKnown = false)
+        bool stageStateKnown = false,
+        double momentaryP95Lufs = double.NaN,
+        bool momentaryP95Known = false,
+        double sibilanceP95Dbfs = double.NaN,
+        bool sibilanceP95Known = false)
     {
         Version = version;
         TimestampMs = timestampMs;
@@ -92,6 +96,10 @@ public readonly struct AnalysisSnapshot
         LimiterGainReductionPeakDb = limiterGainReductionPeakDb;
         GateOpenRatio = gateOpenRatio;
         StageStateKnown = stageStateKnown;
+        MomentaryP95Lufs = momentaryP95Lufs;
+        MomentaryP95Known = momentaryP95Known;
+        SibilanceP95Dbfs = sibilanceP95Dbfs;
+        SibilanceP95Known = sibilanceP95Known;
     }
 
     /// <summary>Monotonic publication counter; advances once per processed block.</summary>
@@ -222,6 +230,24 @@ public readonly struct AnalysisSnapshot
 
     /// <summary>True when a <see cref="MixerStrip"/> was attached and >= 1 s of stage state exists.</summary>
     public bool StageStateKnown { get; }
+
+    /// <summary>
+    /// 95th percentile of momentary loudness over the trailing 6 s of speech frames, in LUFS,
+    /// or NaN. The compressor threshold is derived from this value.
+    /// </summary>
+    public double MomentaryP95Lufs { get; }
+
+    /// <summary>True when >= 6 s of speech frames has been collected for <see cref="MomentaryP95Lufs"/>.</summary>
+    public bool MomentaryP95Known { get; }
+
+    /// <summary>
+    /// 95th percentile of the 4-8 kHz sibilance band level over the trailing 6 s of speech
+    /// frames, in dBFS, or NaN. The de-esser threshold is derived from this value.
+    /// </summary>
+    public double SibilanceP95Dbfs { get; }
+
+    /// <summary>True when >= 6 s of speech frames has been collected for <see cref="SibilanceP95Dbfs"/>.</summary>
+    public bool SibilanceP95Known { get; }
 
     /// <summary>True when the spectral bands are a real measurement.</summary>
     public bool HasSpectralBands => SpectralBandsKnown && !double.IsNaN(Band1kHzDb);

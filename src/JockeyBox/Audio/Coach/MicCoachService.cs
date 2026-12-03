@@ -55,15 +55,21 @@ public sealed class MicCoachService : IDisposable
     /// same device keeps the same <see cref="StripAnalysis"/> (and so its history) across a
     /// strip rebuild.
     /// </summary>
-    internal AnalysisTap Bind(string deviceId)
+    internal AnalysisTap Bind(string deviceId, JockeyBox.Dsp.MixerStrip? stage = null)
     {
         string id = deviceId ?? "";
         lock (_gate)
         {
             if (!_analyses.TryGetValue(id, out StripAnalysis? analysis))
             {
-                analysis = new StripAnalysis(_sampleRate, _channels, _blockFrames);
+                analysis = new StripAnalysis(_sampleRate, _channels, stage, _blockFrames);
                 _analyses[id] = analysis;
+            }
+            else if (stage != null)
+            {
+                // A retained device keeps its measurement history; rebind the current strip
+                // so stage state follows a rebuilt strip rather than the disposed one.
+                analysis.AttachStrip(stage);
             }
 
             EnsureWorkerUnderLock();
