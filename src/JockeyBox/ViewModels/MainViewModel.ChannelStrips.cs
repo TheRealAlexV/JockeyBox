@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
+using JockeyBox.Audio.Graph;
 using JockeyBox.Dsp;
 using JockeyBox.Settings;
 using JockeyBox.Tools;
@@ -111,16 +112,15 @@ public partial class MainViewModel
     // ---------------------------------------------------------------- writes
 
     /// <summary>
-    /// One device, one render-thread action - the path <c>MixerApiRouter</c> uses. Returns at
-    /// once; the change lands at the top of the next block.
+    /// One device, one named field, one render-thread action - the path the channel-strip view
+    /// models use. Returns at once; the change lands at the top of the next block.
     /// </summary>
-    internal void WriteStrip(string deviceId, StripParameters parameters)
+    internal void WriteStrip(string deviceId, FieldWrite write)
     {
         var mics = _transport?.Engine?.Mics;
         if (mics == null) return;
 
-        var update = new KeyValuePair<string, StripParameters>(deviceId, parameters);
-        mics.Commands.Post(() => mics.ApplyAll(new[] { update }));
+        mics.ApplyGuarded(deviceId, new[] { write });
         _mixerPersistDueAt = Environment.TickCount64 + MixerPersistDebounceMs;
     }
 

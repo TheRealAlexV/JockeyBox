@@ -29,8 +29,8 @@ namespace JockeyBox.ViewModels;
 /// <c>mixer-settings.json</c> the mixer loads, and only re-read when the file's timestamp
 /// moves.</para>
 ///
-/// <para><b>What it cannot say.</b> No <see cref="ControlRegistry"/> instance is constructed
-/// in this process, so the window reports that as current state rather than as zeros.</para>
+/// <para><b>What it can say.</b> The strip parameter catalogue is a static table, so the
+/// window reports its real size rather than a placeholder.</para>
 /// </summary>
 public sealed class DiagnosticsViewModel : NotifyBase
 {
@@ -118,8 +118,11 @@ public sealed class DiagnosticsViewModel : NotifyBase
     private string _mixLatency = "";
     public string MixLatency { get => _mixLatency; private set => Set(ref _mixLatency, value); }
 
-    /// <summary>Current state, not a promise about the future: nothing builds one yet.</summary>
-    public string ControlRegistry => "no instance";
+    /// <summary>
+    /// The strip parameter catalogue the router advertises and the guarded write path resolves.
+    /// A real count, not a placeholder: a registered control is one a client can read and write.
+    /// </summary>
+    public string ControlRegistry => $"{StripCatalogue.All.Count} parameters";
 
     private string _mixerEnabled = "";
     public string MixerEnabled { get => _mixerEnabled; private set => Set(ref _mixerEnabled, value); }

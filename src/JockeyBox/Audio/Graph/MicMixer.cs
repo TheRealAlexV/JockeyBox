@@ -184,6 +184,12 @@ public sealed class MicStrip : IDisposable
     internal void ApplyStripParameters(StripParameters parameters) => _strip.Apply(parameters);
 
     /// <summary>
+    /// The parameters this strip is currently running, as last applied on the render thread.
+    /// The guarded write path compares against this, never against a queued or cached copy.
+    /// </summary>
+    internal StripParameters Parameters => _strip.Parameters;
+
+    /// <summary>
     /// Sets this device's alignment pad. The mix pads every device to the slowest total (chain
     /// + device) latency in the collection, so two devices cannot comb-filter. The change ramps
     /// in over the ring's fade rather than stepping. A pad past the ring's ceiling is clamped
@@ -231,6 +237,13 @@ public sealed class MicStrip : IDisposable
         }
     }
 }
+
+/// <summary>
+/// One named-field write for <see cref="MicMixer.ApplyGuarded"/>. <c>Expected</c> null is an
+/// unconditional set; a value is a compare-and-set against the strip's live record at apply
+/// time.
+/// </summary>
+public readonly record struct FieldWrite(string Param, double? Expected, double Value);
 
 /// <summary>
 /// The recording-device collection: one capture and one ring per enabled device,
@@ -433,6 +446,92 @@ public sealed class MicMixer : IDisposable
         // After the batch, before the strips process in this same block: a preset that
         // switches a limiter on re-pads every peer in the block it arrives in.
         RecalculateLatency(strips);
+    }
+
+    /// <summary>
+    /// Queues one action that writes named fields on one strip. On the render thread, against
+    /// the strip's live record, each field is written only when <c>Expected</c> is null or the
+    /// live value still equals it; a mismatch skips that field without failing the rest.
+    /// Different-field writes therefore cannot overwrite each other, and a compare-and-set
+    /// cannot resurrect a field another writer moved after the caller read it.
+    /// </summary>
+    /// <param name="onSkipped">Optional, called on the render thread with the writes that did
+    /// not apply (compare-and-set mismatch, unknown field, or no such strip).</param>
+    /// <param name="onApplied">Optional, called on the render thread with the record actually
+    /// applied, for persistence and reporting.</param>
+    public void ApplyGuarded(
+        string deviceId,
+        IReadOnlyList<FieldWrite> writes,
+        Action<IReadOnlyList<FieldWrite>>? onSkipped = null,
+        Action<StripParameters>? onApplied = null)
+    {
+        if (writes == null || writes.Count == 0) return;
+
+        string id = deviceId ?? "";
+        Commands.Post(() => ApplyGuardedCore(id, writes, onSkipped, onApplied));
+    }
+
+    private void ApplyGuardedCore(
+        string deviceId,
+        IReadOnlyList<FieldWrite> writes,
+        Action<IReadOnlyList<FieldWrite>>? onSkipped,
+        Action<StripParameters>? onApplied)
+    {
+        MicStrip[] strips = _strips;
+        MicStrip? strip = null;
+        for (int i = 0; i < strips.Length; i++)
+        {
+            if (string.Equals(strips[i].DeviceId, deviceId, StringComparison.Ordinal))
+            {
+                strip = strips[i];
+                break;
+            }
+        }
+
+        if (strip == null)
+        {
+            onSkipped?.Invoke(writes);
+            return;
+        }
+
+        // The live record, read on the thread that applies it. Never a cached or queued copy:
+        // that difference is the whole point of the guarded write.
+        StripParameters current = strip.Parameters;
+        StripParameters next = current;
+        List<FieldWrite>? skipped = null;
+
+        for (int i = 0; i < writes.Count; i++)
+        {
+            FieldWrite write = writes[i];
+            ParamDef? def = StripCatalogue.Find(write.Param);
+            if (def == null ||
+                (write.Expected is double expected && def.Get(current) != expected))
+            {
+                (skipped ??= new List<FieldWrite>()).Add(write);
+                continue;
+            }
+
+            next = def.Set(next, write.Value);
+        }
+
+        if (next != current)
+        {
+            // Clamp the whole record so a field written out of range still lands in range;
+            // Clamp() does not touch the fields this batch did not name.
+            StripParameters clamped = next.Clamp();
+            strip.ApplyStripParameters(clamped);
+
+            lock (_gate)
+            {
+                _stored[deviceId] = clamped;
+                PublishSnapshotUnderLock();
+            }
+
+            RecalculateLatency(strips);
+            onApplied?.Invoke(clamped);
+        }
+
+        if (skipped != null) onSkipped?.Invoke(skipped);
     }
 
     /// <summary>

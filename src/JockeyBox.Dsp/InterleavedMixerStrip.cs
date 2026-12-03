@@ -137,9 +137,16 @@ public sealed class InterleavedMixerStrip : IDisposable
     /// <summary>Pitch shifter parameters shared by both channels (channel 0 is authoritative).</summary>
     public PitchShiftParameters PitchShift => _pitch[0].Parameters;
 
+    /// <summary>
+    /// The last record applied to this strip. Written only by <see cref="Apply"/> on the
+    /// render thread; read by the guarded write path to compare-and-set against live state.
+    /// </summary>
+    public StripParameters Parameters { get; private set; } = StripParameters.Neutral;
+
     /// <summary>Applies the same parameters to every channel.</summary>
     public void Apply(StripParameters parameters)
     {
+        Parameters = parameters;
         for (int c = 0; c < _strips.Length; c++)
         {
             _strips[c].Apply(parameters);
