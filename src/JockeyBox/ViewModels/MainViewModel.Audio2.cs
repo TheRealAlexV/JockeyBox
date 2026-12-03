@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using JockeyBox.Audio;
 using JockeyBox.Audio.Beat;
+using JockeyBox.Audio.Coach;
 using JockeyBox.Playback;
 using JockeyBox.Settings;
 using JockeyBox.Api;
@@ -25,6 +26,12 @@ namespace JockeyBox.ViewModels;
 public partial class MainViewModel
 {
     // ---------------------------------------------------------------- state
+
+    /// <summary>
+    /// Per-strip measurement state the render path publishes. The Mic Coach proposal engine
+    /// will read it from here; this phase only exposes the measurements.
+    /// </summary>
+    public MicCoachService MicCoach => _transport.Engine.Mics.Coach;
 
     /// <summary>Master fader, 0..1.2. Applied on the program bus after the deck sum.</summary>
     [ObservableProperty] private double _masterVolume = 1.0;

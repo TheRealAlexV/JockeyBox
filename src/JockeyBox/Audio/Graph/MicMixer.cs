@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using JockeyBox.Audio.Coach;
 using JockeyBox.Audio.Endpoints;
 using JockeyBox.Dsp;
 using JockeyBox.Tools;
@@ -189,6 +190,18 @@ public sealed class MicStrip : IDisposable
     /// </summary>
     internal StripParameters Parameters => _strip.Parameters;
 
+    private AnalysisTap? _analysis;
+
+    /// <summary>
+    /// The Mic Coach tap for this strip, or null when analysis is off. Assigned by the mixer on
+    /// the configuration thread before the strip is published; read on the render thread.
+    /// </summary>
+    internal AnalysisTap? Analysis
+    {
+        get => System.Threading.Volatile.Read(ref _analysis);
+        set => System.Threading.Volatile.Write(ref _analysis, value);
+    }
+
     /// <summary>
     /// Sets this device's alignment pad. The mix pads every device to the slowest total (chain
     /// + device) latency in the collection, so two devices cannot comb-filter. The change ramps
@@ -267,6 +280,17 @@ public sealed class MicMixer : IDisposable
     /// <summary>One ledger for the whole mix: every device pads to the slowest chain.</summary>
     private readonly LatencyLedger _latency = new();
 
+    /// <summary>Per-strip measurement state; the render thread feeds it through each strip's tap.</summary>
+    private readonly MicCoachService _coach =
+        new(AudioEngine.Rate, AudioEngine.Channels, AudioEngine.BlockFrames);
+
+    /// <summary>
+    /// Measurement state for every strip, for diagnostics today and the Mic Coach proposal
+    /// engine later. Its reader accessors lock the configuration gate; the audio thread never
+    /// calls them.
+    /// </summary>
+    public MicCoachService Coach => _coach;
+
     /// <summary>Applied strip settings keyed by capture endpoint id; reloaded on route changes.</summary>
     private readonly Dictionary<string, StripParameters> _stored = new(StringComparer.Ordinal);
 
@@ -312,6 +336,7 @@ public sealed class MicMixer : IDisposable
         {
             strip.MixerEnabled = _mixerEnabled;
             strip.ApplyStripParameters(ParametersFor(strip.DeviceId));
+            strip.Analysis = _coach.Bind(strip.DeviceId);
             strip.Start();
         }
 
@@ -326,7 +351,24 @@ public sealed class MicMixer : IDisposable
 
         RecalculateLatency(next);
 
-        foreach (var strip in old) strip.Dispose();
+        foreach (var strip in old)
+        {
+            strip.Dispose();
+
+            // A retained device's state is still used by its replacement strip; only a device
+            // that disappeared from the collection loses its measurement history.
+            bool retained = false;
+            foreach (var kept in next)
+            {
+                if (string.Equals(kept.DeviceId, strip.DeviceId, StringComparison.Ordinal))
+                {
+                    retained = true;
+                    break;
+                }
+            }
+
+            if (!retained) _coach.Unbind(strip.DeviceId);
+        }
     }
 
     /// <summary>Replace the collection from device ids (all freshly opened).</summary>
@@ -343,6 +385,7 @@ public sealed class MicMixer : IDisposable
         var strip = new MicStrip(deviceId);
         strip.MixerEnabled = _mixerEnabled;
         strip.ApplyStripParameters(ParametersFor(strip.DeviceId));
+        strip.Analysis = _coach.Bind(strip.DeviceId);
         strip.Start();
 
         MicStrip[] next;
@@ -649,6 +692,10 @@ public sealed class MicMixer : IDisposable
             if (gain != 1f)
                 for (int i = 0; i < samples; i++) _scratch[i] *= gain;
 
+            // The Mic Coach tap sees the post-chain, post-gain block that the sends are about
+            // to carry. One null check when nothing is bound; it never alters the block.
+            strip.Analysis?.Capture(new ReadOnlySpan<float>(_scratch, 0, samples), channels);
+
             // The meter is post-gain and independent of mute: muting must not make
             // the operator think the device went dead.
             strip.SetPeak(Samples.Peak(_scratch, 0, samples));
@@ -681,7 +728,13 @@ public sealed class MicMixer : IDisposable
             _strips = Array.Empty<MicStrip>();
         }
 
-        foreach (var strip in strips) strip.Dispose();
+        foreach (var strip in strips)
+        {
+            strip.Dispose();
+            _coach.Unbind(strip.DeviceId);
+        }
+
+        _coach.Dispose();
     }
 }
 
