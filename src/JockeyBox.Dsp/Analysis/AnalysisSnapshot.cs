@@ -26,7 +26,33 @@ public readonly struct AnalysisSnapshot
         double samplePeakDbfs,
         double noiseFloorDbfs,
         bool noiseFloorKnown,
-        double crestFactorDb)
+        double crestFactorDb,
+        double band31HzDb = double.NaN,
+        double band63HzDb = double.NaN,
+        double band125HzDb = double.NaN,
+        double band250HzDb = double.NaN,
+        double band500HzDb = double.NaN,
+        double band1kHzDb = double.NaN,
+        double band2kHzDb = double.NaN,
+        double band4kHzDb = double.NaN,
+        double band8kHzDb = double.NaN,
+        double band16kHzDb = double.NaN,
+        bool spectralBandsKnown = false,
+        double sibilanceRatioDb = double.NaN,
+        double sibilanceExcessDb = double.NaN,
+        bool sibilanceKnown = false,
+        double speechFraction = double.NaN,
+        bool speechKnown = false,
+        double gateGainReductionMeanDb = double.NaN,
+        double gateGainReductionPeakDb = double.NaN,
+        double compressorGainReductionMeanDb = double.NaN,
+        double compressorGainReductionPeakDb = double.NaN,
+        double deEsserGainReductionMeanDb = double.NaN,
+        double deEsserGainReductionPeakDb = double.NaN,
+        double limiterGainReductionMeanDb = double.NaN,
+        double limiterGainReductionPeakDb = double.NaN,
+        double gateOpenRatio = double.NaN,
+        bool stageStateKnown = false)
     {
         Version = version;
         TimestampMs = timestampMs;
@@ -40,6 +66,32 @@ public readonly struct AnalysisSnapshot
         NoiseFloorDbfs = noiseFloorDbfs;
         NoiseFloorKnown = noiseFloorKnown;
         CrestFactorDb = crestFactorDb;
+        Band31HzDb = band31HzDb;
+        Band63HzDb = band63HzDb;
+        Band125HzDb = band125HzDb;
+        Band250HzDb = band250HzDb;
+        Band500HzDb = band500HzDb;
+        Band1kHzDb = band1kHzDb;
+        Band2kHzDb = band2kHzDb;
+        Band4kHzDb = band4kHzDb;
+        Band8kHzDb = band8kHzDb;
+        Band16kHzDb = band16kHzDb;
+        SpectralBandsKnown = spectralBandsKnown;
+        SibilanceRatioDb = sibilanceRatioDb;
+        SibilanceExcessDb = sibilanceExcessDb;
+        SibilanceKnown = sibilanceKnown;
+        SpeechFraction = speechFraction;
+        SpeechKnown = speechKnown;
+        GateGainReductionMeanDb = gateGainReductionMeanDb;
+        GateGainReductionPeakDb = gateGainReductionPeakDb;
+        CompressorGainReductionMeanDb = compressorGainReductionMeanDb;
+        CompressorGainReductionPeakDb = compressorGainReductionPeakDb;
+        DeEsserGainReductionMeanDb = deEsserGainReductionMeanDb;
+        DeEsserGainReductionPeakDb = deEsserGainReductionPeakDb;
+        LimiterGainReductionMeanDb = limiterGainReductionMeanDb;
+        LimiterGainReductionPeakDb = limiterGainReductionPeakDb;
+        GateOpenRatio = gateOpenRatio;
+        StageStateKnown = stageStateKnown;
     }
 
     /// <summary>Monotonic publication counter; advances once per processed block.</summary>
@@ -92,4 +144,94 @@ public readonly struct AnalysisSnapshot
 
     /// <summary>True when a crest factor exists.</summary>
     public bool HasCrestFactor => !double.IsNaN(CrestFactorDb);
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band31HzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band63HzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band125HzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band250HzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band500HzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band1kHzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band2kHzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band4kHzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band8kHzDb { get; }
+
+    /// <summary>Octave band level in dBFS, or NaN; only valid when <see cref="SpectralBandsKnown"/>.</summary>
+    public double Band16kHzDb { get; }
+
+    /// <summary>True once >= 1 s of speech frames has populated the 10 s band average.</summary>
+    public bool SpectralBandsKnown { get; }
+
+    /// <summary>Median per-frame 4-8 kHz / 500 Hz-2 kHz ratio over the trailing 3 s, in dB, or NaN.</summary>
+    public double SibilanceRatioDb { get; }
+
+    /// <summary>p95 minus median of the per-frame 4-8 kHz / 500 Hz-2 kHz ratio, in dB, or NaN.</summary>
+    public double SibilanceExcessDb { get; }
+
+    /// <summary>True when enough (>= 1 s) speech frames exist for a sibilance figure.</summary>
+    public bool SibilanceKnown { get; }
+
+    /// <summary>Fraction of the trailing 3 s of 50 ms frames marked speech, or NaN.</summary>
+    public double SpeechFraction { get; }
+
+    /// <summary>True once >= 1 s of frames exists for a speech fraction.</summary>
+    public bool SpeechKnown { get; }
+
+    /// <summary>Mean gate gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double GateGainReductionMeanDb { get; }
+
+    /// <summary>Peak (most negative) gate gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double GateGainReductionPeakDb { get; }
+
+    /// <summary>Mean compressor gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double CompressorGainReductionMeanDb { get; }
+
+    /// <summary>Peak (most negative) compressor gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double CompressorGainReductionPeakDb { get; }
+
+    /// <summary>Mean de-esser gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double DeEsserGainReductionMeanDb { get; }
+
+    /// <summary>Peak (most negative) de-esser gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double DeEsserGainReductionPeakDb { get; }
+
+    /// <summary>Mean limiter gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double LimiterGainReductionMeanDb { get; }
+
+    /// <summary>Peak (most negative) limiter gain reduction over the trailing 3 s in dB, or NaN.</summary>
+    public double LimiterGainReductionPeakDb { get; }
+
+    /// <summary>Fraction of the trailing 3 s the gate was open, or NaN.</summary>
+    public double GateOpenRatio { get; }
+
+    /// <summary>True when a <see cref="MixerStrip"/> was attached and >= 1 s of stage state exists.</summary>
+    public bool StageStateKnown { get; }
+
+    /// <summary>True when the spectral bands are a real measurement.</summary>
+    public bool HasSpectralBands => SpectralBandsKnown && !double.IsNaN(Band1kHzDb);
+
+    /// <summary>True when the sibilance figure is a real measurement.</summary>
+    public bool HasSibilance => SibilanceKnown && !double.IsNaN(SibilanceExcessDb);
+
+    /// <summary>True when the speech fraction is a real measurement.</summary>
+    public bool HasSpeech => SpeechKnown && !double.IsNaN(SpeechFraction);
+
+    /// <summary>True when per-stage gain reduction is a real measurement.</summary>
+    public bool HasStageState => StageStateKnown && !double.IsNaN(CompressorGainReductionMeanDb);
 }

@@ -55,6 +55,9 @@ public sealed class Limiter : IAudioProcessor
 
     public bool Bypass { get; set; }
 
+    /// <summary>Current gain reduction in dB (0 or negative); the gain applied to the delayed sample.</summary>
+    public double GainReductionDb => 20 * Math.Log10(Math.Max(_gain, 1e-9));
+
     public double ThresholdDb => _thresholdDb;
 
     /// <summary>
