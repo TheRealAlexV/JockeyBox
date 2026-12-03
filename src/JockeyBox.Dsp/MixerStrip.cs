@@ -96,6 +96,56 @@ public sealed class MixerStrip : IDisposable
     /// <summary>The limiter, or null while it has never been switched on.</summary>
     public Limiter? Limiter => _limiter;
 
+    /// <summary>
+    /// Instantaneous gain reduction of every dynamics stage, plus whether the gate is open.
+    /// Read-only: it returns each stage's existing published state and changes no audio state.
+    /// A bypassed (or absent) stage reports 0 dB, because bypass means the stage applied no
+    /// reduction; a bypassed gate reports open. Allocation-free and safe to call from the
+    /// analysis thread while the render thread processes.
+    /// </summary>
+    public StageState ReadStageState()
+    {
+        bool bypassAll = _current.MasterBypass;
+        bool gateActive = !bypassAll && !_gate.Bypass;
+        Limiter? limiter = _limiter;
+        bool limiterActive = !bypassAll && limiter is { Bypass: false };
+
+        return new StageState(
+            gateActive ? _gate.GainReductionDb : 0.0,
+            !bypassAll && !_compressor.Bypass ? _compressor.GainReductionDb : 0.0,
+            !bypassAll && !_deEsser.Bypass ? _deEsser.GainDb : 0.0,
+            limiterActive ? limiter!.GainReductionDb : 0.0,
+            !gateActive || _gate.IsOpen);
+    }
+
+    /// <summary>One read of the dynamics stages, in dB (0 means no reduction).</summary>
+    public readonly struct StageState
+    {
+        public StageState(double gateDb, double compressorDb, double deEsserDb, double limiterDb, bool gateOpen)
+        {
+            GateDb = gateDb;
+            CompressorDb = compressorDb;
+            DeEsserDb = deEsserDb;
+            LimiterDb = limiterDb;
+            GateOpen = gateOpen;
+        }
+
+        /// <summary>Gate gain reduction in dB (0 open, negative closed).</summary>
+        public double GateDb { get; }
+
+        /// <summary>Compressor gain reduction in dB (0 or negative).</summary>
+        public double CompressorDb { get; }
+
+        /// <summary>De-esser high-band gain in dB (0 or negative).</summary>
+        public double DeEsserDb { get; }
+
+        /// <summary>Limiter gain reduction in dB (0 or negative).</summary>
+        public double LimiterDb { get; }
+
+        /// <summary>True while the gate is passing signal (also true when bypassed).</summary>
+        public bool GateOpen { get; }
+    }
+
     /// <summary>Processors in the chain, limiter included only once it exists.</summary>
     public int ProcessorCount => _limiter is null ? 8 : 9;
 

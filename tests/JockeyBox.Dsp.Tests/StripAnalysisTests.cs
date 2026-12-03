@@ -1,7 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using JockeyBox.Dsp.Analysis;
+using Xunit.Abstractions;
 
 namespace JockeyBox.Dsp.Tests;
 
@@ -10,6 +12,10 @@ public class StripAnalysisTests
     private const int SampleRate = 48000;
     private const int Channels = 2;
     private const int BlockFrames = 480;
+
+    private readonly ITestOutputHelper _output;
+
+    public StripAnalysisTests(ITestOutputHelper output) => _output = output;
 
     private static float[] Stereo(float[] mono)
     {
@@ -104,6 +110,16 @@ public class StripAnalysisTests
                         $"torn snapshot: version {snapshot.Version}, frames {snapshot.FramesProcessed}");
                     return;
                 }
+
+                // The new fields must be torn or whole as a set too: a known speech fraction
+                // can never be NaN or outside 0..1, and an unknown one must be NaN.
+                if (snapshot.SpeechKnown != !double.IsNaN(snapshot.SpeechFraction) ||
+                    snapshot.SpeechKnown && (snapshot.SpeechFraction < 0.0 || snapshot.SpeechFraction > 1.0))
+                {
+                    failure = new InvalidOperationException(
+                        $"torn speech fields: known {snapshot.SpeechKnown}, fraction {snapshot.SpeechFraction}");
+                    return;
+                }
             }
         });
 
@@ -117,4 +133,219 @@ public class StripAnalysisTests
         Assert.Null(failure);
         Assert.True(reads > 0, "the reader never observed a snapshot");
     }
+
+    [Fact]
+    public void Voice_activity_rejects_noise_shapes_and_accepts_speech_shapes()
+    {
+        // Stationary white noise: high zero-crossing rate and flat octave spectrum.
+        Assert.False(VoiceActivity.IsSpeech(-20, 0.50, 0.95, 9000, double.NaN, false));
+        // Pink-like noise: flat octave spectrum despite an in-band centroid.
+        Assert.False(VoiceActivity.IsSpeech(-20, 0.04, 0.95, 1000, double.NaN, false));
+        // Voiced speech: low crossing rate, peaky spectrum, in-band centroid.
+        Assert.True(VoiceActivity.IsSpeech(-20, 0.04, 0.30, 800, double.NaN, false));
+        // Below the absolute floor while the noise floor is unknown.
+        Assert.False(VoiceActivity.IsSpeech(-60, 0.04, 0.30, 800, double.NaN, false));
+        // Only 10 dB above a known floor: inside the 15 dB margin.
+        Assert.False(VoiceActivity.IsSpeech(-36, 0.04, 0.30, 800, -46, true));
+    }
+
+    [Fact]
+    public void Spectral_bands_place_a_tone_in_its_own_band()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        var mono = TestSignals.Sine(SampleRate * 4, 1000, SampleRate, 0.1);
+        Feed(analysis, Stereo(mono), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.SpectralBandsKnown, "no spectral bands after 4 s");
+        Assert.True(snapshot.HasSpectralBands);
+        Assert.True(snapshot.Band1kHzDb > -30.0 && snapshot.Band1kHzDb < -18.0,
+            $"1 kHz band read {snapshot.Band1kHzDb:F1} dBFS");
+
+        Assert.True(AtLeastDbBelow(snapshot.Band250HzDb, snapshot.Band1kHzDb, 25.0),
+            $"250 Hz band {snapshot.Band250HzDb:F1} dB");
+        Assert.True(AtLeastDbBelow(snapshot.Band2kHzDb, snapshot.Band1kHzDb, 25.0),
+            $"2 kHz band {snapshot.Band2kHzDb:F1} dB");
+        Assert.True(AtLeastDbBelow(snapshot.Band4kHzDb, snapshot.Band1kHzDb, 25.0),
+            $"4 kHz band {snapshot.Band4kHzDb:F1} dB");
+    }
+
+    [Fact]
+    public void Silent_input_reports_zero_speech_and_honest_unknowns()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        Feed(analysis, Stereo(new float[SampleRate * 2]), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.SpeechKnown);
+        Assert.Equal(0.0, snapshot.SpeechFraction);
+        Assert.False(snapshot.SpectralBandsKnown);
+        Assert.True(double.IsNaN(snapshot.Band1kHzDb));
+        Assert.False(snapshot.HasSpectralBands);
+        Assert.False(snapshot.SibilanceKnown);
+        Assert.True(double.IsNaN(snapshot.SibilanceExcessDb));
+        Assert.True(double.IsNaN(snapshot.SibilanceRatioDb));
+        Assert.False(snapshot.StageStateKnown);
+        Assert.True(double.IsNaN(snapshot.CompressorGainReductionMeanDb));
+    }
+
+    [Fact]
+    public void Stationary_white_noise_is_not_speech()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        var noise = TestSignals.WhiteNoise(SampleRate * 5, 1234);
+        Feed(analysis, Stereo(noise), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.SpeechKnown, "no speech fraction after 5 s");
+        Assert.True(snapshot.SpeechFraction <= 0.05,
+            $"white noise read {snapshot.SpeechFraction:P0} speech");
+        Assert.False(snapshot.SibilanceKnown);
+    }
+
+    [Fact]
+    public void Sibilance_excess_is_positive_for_a_hiss_band_tone()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        var low = TestSignals.Sine(SampleRate * 3, 300, SampleRate, 0.05);
+        var high = TestSignals.Sine(SampleRate * 3, 6000, SampleRate, 0.1);
+        var mixed = new float[low.Length];
+        for (int i = 0; i < mixed.Length; i++) mixed[i] = low[i] + high[i];
+
+        Feed(analysis, Stereo(mixed), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.SibilanceKnown, "no sibilance figure after 3 s");
+        Assert.True(snapshot.HasSibilance);
+        Assert.True(snapshot.SibilanceRatioDb > 20.0,
+            $"sibilance ratio read {snapshot.SibilanceRatioDb:F1} dB");
+        Assert.True(Math.Abs(snapshot.SibilanceExcessDb) <= 1.0,
+            $"a steady hiss should have no excess, read {snapshot.SibilanceExcessDb:F1} dB");
+    }
+
+    [Fact]
+    public void Reported_gain_reduction_matches_the_strip()
+    {
+        var strip = new MixerStrip(SampleRate, "gain-reduction");
+        strip.Apply(StripParameters.Neutral with
+        {
+            Gate = new GateParameters(Enabled: true, ThresholdDb: -60, FloorDb: -60),
+            Compressor = new CompressorParameters(
+                Enabled: true, ThresholdDb: -20, Ratio: 2, AttackMs: 5, ReleaseMs: 50, KneeDb: 0),
+            DeEsser = new DeEsserParameters(Enabled: true)
+        });
+
+        var analysis = new StripAnalysis(SampleRate, 1, strip);
+        var tone = TestSignals.Sine(SampleRate * 4, 6000, SampleRate, 0.3);
+        for (int offset = 0; offset + BlockFrames <= tone.Length; offset += BlockFrames)
+        {
+            Span<float> block = tone.AsSpan(offset, BlockFrames);
+            strip.Process(block);
+            analysis.Process(block, 1);
+        }
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.StageStateKnown);
+        Assert.True(snapshot.GateOpenRatio >= 0.99, $"gate open ratio {snapshot.GateOpenRatio:P0}");
+        Assert.True(Math.Abs(snapshot.GateGainReductionMeanDb) <= 0.1,
+            $"gate reduction {snapshot.GateGainReductionMeanDb:F2} dB");
+
+        Assert.True(snapshot.CompressorGainReductionMeanDb < -1.0,
+            $"compressor mean {snapshot.CompressorGainReductionMeanDb:F2} dB");
+        Assert.True(Math.Abs(snapshot.CompressorGainReductionMeanDb - strip.Compressor.GainReductionDb) <= 1.0,
+            $"snapshot {snapshot.CompressorGainReductionMeanDb:F2} dB vs stage {strip.Compressor.GainReductionDb:F2} dB");
+
+        Assert.True(snapshot.DeEsserGainReductionMeanDb < -1.0,
+            $"de-esser mean {snapshot.DeEsserGainReductionMeanDb:F2} dB");
+        Assert.True(Math.Abs(snapshot.DeEsserGainReductionMeanDb - strip.DeEsser.GainDb) <= 1.0,
+            $"snapshot {snapshot.DeEsserGainReductionMeanDb:F2} dB vs stage {strip.DeEsser.GainDb:F2} dB");
+    }
+
+    [Fact]
+    public void Closed_gate_reports_reduction_and_a_low_open_ratio()
+    {
+        var strip = new MixerStrip(SampleRate, "gate-closed");
+        strip.Apply(StripParameters.Neutral with
+        {
+            Gate = new GateParameters(Enabled: true, ThresholdDb: -20, FloorDb: -60)
+        });
+
+        var analysis = new StripAnalysis(SampleRate, 1, strip);
+        var silence = new float[SampleRate * 4];
+        for (int offset = 0; offset + BlockFrames <= silence.Length; offset += BlockFrames)
+        {
+            Span<float> block = silence.AsSpan(offset, BlockFrames);
+            strip.Process(block);
+            analysis.Process(block, 1);
+        }
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.StageStateKnown);
+        Assert.True(snapshot.GateOpenRatio <= 0.05, $"gate open ratio {snapshot.GateOpenRatio:P0}");
+        Assert.True(snapshot.GateGainReductionMeanDb < -40.0,
+            $"gate mean {snapshot.GateGainReductionMeanDb:F1} dB");
+        Assert.True(snapshot.GateGainReductionPeakDb <= snapshot.GateGainReductionMeanDb);
+    }
+
+    [Fact]
+    public void Write_and_drain_are_allocation_free()
+    {
+        var strip = new MixerStrip(SampleRate, "allocation");
+        var analysis = new StripAnalysis(SampleRate, Channels, strip);
+        var block = new float[BlockFrames * Channels];
+        for (int i = 0; i < block.Length; i++) block[i] = (float)Math.Sin(i * 0.1);
+
+        long writeBytes = AllocationAssert.Measure(() =>
+        {
+            for (int i = 0; i < 200; i++) analysis.Write(block, Channels);
+        });
+        Assert.Equal(0, writeBytes);
+
+        long drainBytes = AllocationAssert.Measure(() =>
+        {
+            for (int i = 0; i < 200; i++) analysis.Write(block, Channels);
+            analysis.Drain();
+        });
+        Assert.Equal(0, drainBytes);
+    }
+
+    [Fact]
+    public void Drain_cost_is_measured()
+    {
+        var strip = new MixerStrip(SampleRate, "cost");
+        var analysis = new StripAnalysis(SampleRate, Channels, strip);
+        var block = new float[BlockFrames * Channels];
+        double step = 2.0 * Math.PI * 1000.0 / SampleRate;
+        for (int i = 0; i < BlockFrames; i++)
+        {
+            float value = (float)(0.2 * Math.Sin(step * i));
+            block[2 * i] = value;
+            block[2 * i + 1] = value;
+        }
+
+        for (int i = 0; i < 2000; i++)
+        {
+            analysis.Write(block, Channels);
+            analysis.Drain(1);
+        }
+
+        var samples = new double[200];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            analysis.Write(block, Channels);
+            long start = Stopwatch.GetTimestamp();
+            analysis.Drain(1);
+            samples[i] = (Stopwatch.GetTimestamp() - start) * 1_000_000.0 / Stopwatch.Frequency;
+        }
+
+        Array.Sort(samples);
+        double p50 = samples[samples.Length / 2];
+        double p95 = samples[(int)(samples.Length * 0.95)];
+        _output.WriteLine(
+            $"drain p50 {p50:F1} us, p95 {p95:F1} us per {BlockFrames}-frame block, {Channels} ch");
+        Assert.True(p50 < 3000.0, $"drain p50 {p50:F1} us");
+    }
+
+    private static bool AtLeastDbBelow(double value, double reference, double margin) =>
+        double.IsNaN(value) || value < reference - margin;
 }
