@@ -51,7 +51,7 @@ public sealed class Limiter : IAudioProcessor
 
     public string Id { get; }
 
-    public int LatencyFrames => _lookaheadFrames;
+    public int LatencyFrames => Bypass ? 0 : _lookaheadFrames;
 
     public bool Bypass { get; set; }
 

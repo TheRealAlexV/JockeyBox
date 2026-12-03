@@ -100,7 +100,7 @@ public sealed class RnNoiseStage : IAudioProcessor, IDisposable
     /// The engine's measured algorithmic delay while the stage is active, zero while it is
     /// bypassed. For the native engine this is 960 samples at 48 kHz (20 ms).
     /// </summary>
-    public int LatencyFrames => IsNeutral ? 0 : (_engine?.LatencySamples ?? 0);
+    public int LatencyFrames => Bypass || IsNeutral ? 0 : (_engine?.LatencySamples ?? 0);
 
     /// <inheritdoc />
     public bool Bypass { get; set; }

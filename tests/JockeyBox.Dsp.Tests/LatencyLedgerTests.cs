@@ -60,12 +60,12 @@ public class LatencyLedgerTests
         ledger.Set("gtr", chainFrames: 240, deviceFrames: 64, userOffsetFrames: 12);
 
         Assert.True(ledger.TryGet("gtr", out ChannelLatency? entry), "the registered channel must be found");
-        Assert.NotNull(entry);
-        Assert.Equal(316, entry!.TotalFrames);
-        Assert.Equal(240, entry.ChainFrames);
-        Assert.Equal(64, entry.DeviceFrames);
-        Assert.Equal(12, entry.UserOffsetFrames);
-        Assert.Equal(entry.TotalFrames, ledger.MaxLatencyFrames);
+        Assert.True(entry.HasValue, "the registered channel must be found");
+        Assert.Equal(316, entry.Value.TotalFrames);
+        Assert.Equal(240, entry.Value.ChainFrames);
+        Assert.Equal(64, entry.Value.DeviceFrames);
+        Assert.Equal(12, entry.Value.UserOffsetFrames);
+        Assert.Equal(entry.Value.TotalFrames, ledger.MaxLatencyFrames);
     }
 
     [Fact]
@@ -86,6 +86,23 @@ public class LatencyLedgerTests
         ledger.Set("drums", 11, 0, 0);
         Assert.Equal(3, ledger.Entries.Count);
         Assert.Equal(11, ledger.Entries[0].TotalFrames);
+    }
+
+    /// <summary>
+    /// <see cref="LatencyLedger.Set"/> runs once per strip per RecalculateLatency, and that is
+    /// reached from ApplyAll on the render thread. It used to allocate a ChannelLatency record
+    /// every call; ChannelLatency is now a value type, so re-registering must allocate nothing.
+    /// </summary>
+    [Fact]
+    public void Set_does_not_allocate_once_a_channel_is_registered()
+    {
+        var ledger = new LatencyLedger();
+        ledger.Set("mic", chainFrames: 240, deviceFrames: 0, userOffsetFrames: 0);
+
+        long allocated = AllocationAssert.Measure(() =>
+            ledger.Set("mic", chainFrames: 960, deviceFrames: 0, userOffsetFrames: 0));
+
+        Assert.Equal(0, allocated);
     }
 
     [Fact]

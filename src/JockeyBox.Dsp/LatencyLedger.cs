@@ -1,7 +1,7 @@
 namespace JockeyBox.Dsp;
 
 /// <summary>Per-channel latency figures, in frames, at the current sample rate.</summary>
-public sealed record ChannelLatency(string ChannelId, int ChainFrames, int DeviceFrames, int UserOffsetFrames)
+public readonly record struct ChannelLatency(string ChannelId, int ChainFrames, int DeviceFrames, int UserOffsetFrames)
 {
     /// <summary>Total latency this channel carries: chain + device + user offset.</summary>
     public int TotalFrames => ChainFrames + DeviceFrames + UserOffsetFrames;

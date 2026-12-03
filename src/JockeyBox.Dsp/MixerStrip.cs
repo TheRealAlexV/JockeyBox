@@ -115,6 +115,9 @@ public sealed class MixerStrip : IDisposable
          (_lowPass.Bypass || _lowPass.IsNeutral) &&
          (_eq.Bypass || _eq.IsFlat) &&
          (_gate.Bypass || _gate.IsNeutral) &&
+         // Bypass IS the neutral check here: CompressorParameters has no IsNeutral state, its
+         // neutral is Enabled: false, and Apply sets Bypass = bypassAll || !Enabled. An enabled
+         // compressor at defaults (-20 dBFS, 4:1) genuinely compresses, so do not skip it.
          _compressor.Bypass &&
          (_deEsser.Bypass || _deEsser.IsNeutral) &&
          (_limiter is null || _limiter.Bypass));
