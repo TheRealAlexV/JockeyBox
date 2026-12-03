@@ -905,6 +905,23 @@
         <Setter Property="Margin" Value="0,3,0,0"/>
     </Style>
 
+    <!-- A stage's note explains the rows directly above it, so its ink sits in the
+         same 3 px rhythm a row keeps and the space under it belongs to the group
+         break: the gap below is more than twice the gap above, so a note never
+         reads as the next group's subtitle however tall the group below is. -->
+    <Style x:Key="RackNote" TargetType="TextBlock" BasedOn="{StaticResource RackCaption}">
+        <Setter Property="Margin" Value="0,1,0,10"/>
+    </Style>
+
+    <!-- A stage that is switched off keeps its readouts: the value is the setting
+         you left behind and stays the brightest text in its group. The faders carry
+         the state instead, at 40%, so a bypassed group's cyan knobs stop competing
+         with the live group's and the pill is no longer the only thing that says so. -->
+    <Style x:Key="RackFader" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}"/>
+    <Style x:Key="RackFaderOff" TargetType="Slider" BasedOn="{StaticResource RackFader}">
+        <Setter Property="Opacity" Value="0.4"/>
+    </Style>
+
     <!-- The readout is the data; the label beside it is scaffolding, so the value
          reads brighter. TextBrush on PanelBrush is 14.5:1 and the labels' dim
          TextDimBrush is 5.6:1; with no Foreground of its own RackValue fell through

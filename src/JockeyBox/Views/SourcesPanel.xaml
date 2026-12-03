@@ -13,9 +13,26 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Padding="10,0,10,10" Focusable="False">
         <StackPanel>
+                                    <!-- The strip's name, when it has one. A strip with no name
+                                         used to leave "STRIP: " standing alone over the rack,
+                                         a header with nothing in it, so the label now only
+                                         exists while there is a name to print. -->
                                     <TextBlock Text="{Binding SelectedMicStrip.Name, StringFormat={}STRIP: {0}}"
                                                FontSize="9" FontWeight="Bold"
-                                               Foreground="{StaticResource TextDimBrush}" Margin="0,0,0,8"/>
+                                               Foreground="{StaticResource TextDimBrush}" Margin="0,0,0,8">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                     <TextBlock TextWrapping="Wrap" FontSize="10"
                                                Foreground="{StaticResource TextDimBrush}"
                                                Text="Attach a microphone in Devices to give this strip something to process.">
@@ -62,6 +79,9 @@
                                          declares the stage last, after the pitch shifter; the rack reads in
                                          signal order, and the view model's section follows the declaration. -->
                                     <StackPanel Width="180" Margin="0,0,10,10">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
+                                        </StackPanel.Resources>
                                         <DockPanel Tag="denoise.on" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                             <TextBlock Text="NOISE" Style="{StaticResource RackGroupTitle}"/>
                                             <ToggleButton HorizontalAlignment="Left" Style="{StaticResource RackBandGate}"
@@ -76,7 +96,7 @@
                                                  group. Shown as a ratio, not a percentage: half wet does not mean
                                                  half the noise is gone. 0.00 passes the dry signal. -->
                                             <TextBlock Style="{StaticResource RackUnit}"/>
-                                            <TextBlock Text="{Binding NoiseSuppressionMix, StringFormat={}{0:0.00}}" Style="{StaticResource RackValue}" Width="40"/>
+                                            <TextBlock Text="{Binding NoiseSuppressionMix, StringFormat={}{0:0.00}}" Style="{StaticResource RackValue}"/>
                                             <Slider Width="56" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
                                                     Value="{Binding NoiseSuppressionMix, Mode=TwoWay}" AutomationProperties.Name="Noise suppression mix"/>
                                         </DockPanel>
@@ -85,8 +105,8 @@
                                              two groups: it sits closer to the mix row it explains than
                                              to the EQ title below it. A standing note on the stage's
                                              20 ms of latency, not a warning about the switch. -->
-                                        <TextBlock Style="{StaticResource RackCaption}" TextWrapping="Wrap"
-                                                   Margin="30,6,0,0"
+                                        <TextBlock Style="{StaticResource RackNote}" TextWrapping="Wrap"
+                                                   Margin="30,1,0,10"
                                                    Text="Vocal lands about 20 ms late: the model holds two frames."/>
                                     </StackPanel>
 
@@ -212,6 +232,9 @@
 
                                     <!-- Gate: off is neutral, so the pill reads OFF on a fresh strip. -->
                                     <StackPanel Width="290" Margin="0,0,10,3">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
+                                        </StackPanel.Resources>
                                         <DockPanel>
                                             <TextBlock Text="GATE" Style="{StaticResource RackGroupTitle}"/>
                                             <ToggleButton HorizontalAlignment="Left" Style="{StaticResource RackBandGate}"
@@ -277,6 +300,9 @@
 
                                     <!-- Compressor. -->
                                     <StackPanel Width="290" Margin="0,0,10,3">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
+                                        </StackPanel.Resources>
                                         <DockPanel>
                                             <TextBlock Text="COMP" Style="{StaticResource RackGroupTitle}"/>
                                             <ToggleButton HorizontalAlignment="Left" Style="{StaticResource RackBandGate}"
@@ -355,6 +381,9 @@
                                          LO's maximum is HI's position and HI's minimum is LO's, which
                                          stops the pair crossing without inventing a control. -->
                                     <StackPanel Width="290" Margin="0,0,10,3">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
+                                        </StackPanel.Resources>
                                         <DockPanel Tag="deess.on" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                             <TextBlock Text="DE-ESS" Style="{StaticResource RackGroupTitle}"/>
                                             <ToggleButton HorizontalAlignment="Left" Style="{StaticResource RackBandGate}"
@@ -374,7 +403,7 @@
                                                 <DockPanel Style="{StaticResource RackRow}" Tag="deess.threshold" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                                     <TextBlock Text="THR" Style="{StaticResource RackRowLabel}"/>
                                                     <TextBlock Text="dB" Style="{StaticResource RackUnit}"/>
-                                                    <TextBlock Text="{Binding DeEsserThresholdDb, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}" Width="40"/>
+                                                    <TextBlock Text="{Binding DeEsserThresholdDb, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}"/>
                                                     <Slider Width="56" Minimum="-60" Maximum="0" SmallChange="1" LargeChange="6"
                                                             Value="{Binding DeEsserThresholdDb, Mode=TwoWay}"
                                                             AutomationProperties.Name="De-esser threshold"/>
@@ -382,7 +411,7 @@
                                                 <DockPanel Style="{StaticResource RackRow}" Tag="deess.amount" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                                     <TextBlock Text="AMT" Style="{StaticResource RackRowLabel}"/>
                                                     <TextBlock Text=":1" Style="{StaticResource RackUnit}"/>
-                                                    <TextBlock Text="{Binding DeEsserRatio, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}" Width="40"/>
+                                                    <TextBlock Text="{Binding DeEsserRatio, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}"/>
                                                     <Slider Width="56" Minimum="1" Maximum="20" SmallChange="0.5" LargeChange="2"
                                                             Value="{Binding DeEsserRatio, Mode=TwoWay}"
                                                             AutomationProperties.Name="De-esser amount"/>
@@ -390,7 +419,7 @@
                                                 <DockPanel Style="{StaticResource RackRow}" Tag="deess.split" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                                     <TextBlock Text="SPLIT" Style="{StaticResource RackRowLabel}"/>
                                                     <TextBlock Text="Hz" Style="{StaticResource RackUnit}"/>
-                                                    <TextBlock Text="{Binding DeEsserFrequencyHz, StringFormat={}{0:0}}" Style="{StaticResource RackValue}" Width="40"/>
+                                                    <TextBlock Text="{Binding DeEsserFrequencyHz, StringFormat={}{0:0}}" Style="{StaticResource RackValue}"/>
                                                     <Slider Width="56" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05"
                                                             Value="{Binding DeEsserSplitSlider, Mode=TwoWay}"
                                                             AutomationProperties.Name="De-esser split"/>
@@ -398,7 +427,7 @@
                                                 <DockPanel Style="{StaticResource RackRow}" Tag="deess.maxred" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                                     <TextBlock Text="DEPTH" Style="{StaticResource RackRowLabel}"/>
                                                     <TextBlock Text="dB" Style="{StaticResource RackUnit}"/>
-                                                    <TextBlock Text="{Binding DeEsserMaxReductionDb, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}" Width="40"/>
+                                                    <TextBlock Text="{Binding DeEsserMaxReductionDb, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}"/>
                                                     <Slider Width="56" Minimum="0" Maximum="60" SmallChange="0.5" LargeChange="2"
                                                             Value="{Binding DeEsserMaxReductionDb, Mode=TwoWay}"
                                                             AutomationProperties.Name="De-esser depth"/>
@@ -453,6 +482,9 @@
                                     <!-- Limiter: the one stage that costs latency, and the CHAIN column
                                          says so the moment it is switched on. -->
                                     <StackPanel Width="180" Margin="0,0,10,3">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
+                                        </StackPanel.Resources>
                                         <DockPanel>
                                             <TextBlock Text="LIMITER" Style="{StaticResource RackGroupTitle}"/>
                                             <ToggleButton HorizontalAlignment="Left" Style="{StaticResource RackBandGate}"
@@ -463,20 +495,19 @@
                                         <DockPanel Style="{StaticResource RackRow}" Tag="limiter.ceiling" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                             <TextBlock Text="CEIL" Style="{StaticResource RackRowLabel}"/>
                                             <TextBlock Text="dB" Style="{StaticResource RackUnit}"/>
-                                            <TextBlock Text="{Binding LimiterCeilingDb, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}" Width="40"/>
+                                            <TextBlock Text="{Binding LimiterCeilingDb, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}"/>
                                             <Slider Width="56" Minimum="-12" Maximum="0" SmallChange="0.5" LargeChange="3"
                                                     Value="{Binding LimiterCeilingDb, Mode=TwoWay}" AutomationProperties.Name="Limiter ceiling"/>
                                         </DockPanel>
                                         <DockPanel Style="{StaticResource RackRow}" Tag="limiter.release" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                             <TextBlock Text="REL" Style="{StaticResource RackRowLabel}"/>
                                             <TextBlock Text="ms" Style="{StaticResource RackUnit}"/>
-                                            <TextBlock Text="{Binding LimiterReleaseMs, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}" Width="40"/>
+                                            <TextBlock Text="{Binding LimiterReleaseMs, StringFormat={}{0:0.0}}" Style="{StaticResource RackValue}"/>
                                             <Slider Width="56" Minimum="0" Maximum="1" SmallChange="0.005" LargeChange="0.05"
                                                     Value="{Binding LimiterReleaseSlider, Mode=TwoWay}" AutomationProperties.Name="Limiter release"/>
                                         </DockPanel>
                                         <TextBlock Text="240 frames of lookahead, only when on"
-                                                   Style="{StaticResource RackCaption}" TextWrapping="Wrap"
-                                                   Margin="0,6,0,0"/>
+                                                   Style="{StaticResource RackNote}" TextWrapping="Wrap"/>
                                     </StackPanel>
 
                                     <!-- Reverb send. Sits after the dynamics and de-esser because StripParameters puts it there; the pitch shifter follows it.
@@ -484,6 +515,9 @@
                                          strip. Wet ends at 0.4 because the engine clamps there: the
                                          slider's right edge is the real ceiling, not a display choice. -->
                                     <StackPanel Width="180" Margin="0,0,10,3">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
+                                        </StackPanel.Resources>
                                         <DockPanel Tag="rev.on" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                             <TextBlock Text="REVERB" Style="{StaticResource RackGroupTitle}"/>
                                             <ToggleButton HorizontalAlignment="Left" Style="{StaticResource RackBandGate}"
@@ -496,20 +530,19 @@
                                             <!-- A 0..1 ratio carries no unit, but the empty 14 px gutter keeps
                                                  the slider on the same x as the rows beside this group. -->
                                             <TextBlock Style="{StaticResource RackUnit}"/>
-                                            <TextBlock Text="{Binding ReverbSize, StringFormat={}{0:0.00}}" Style="{StaticResource RackValue}" Width="40"/>
+                                            <TextBlock Text="{Binding ReverbSize, StringFormat={}{0:0.00}}" Style="{StaticResource RackValue}"/>
                                             <Slider Width="56" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
                                                     Value="{Binding ReverbSize, Mode=TwoWay}" AutomationProperties.Name="Reverb size"/>
                                         </DockPanel>
                                         <DockPanel Style="{StaticResource RackRow}" Tag="rev.wet" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                             <TextBlock Text="WET" Style="{StaticResource RackRowLabel}"/>
                                             <TextBlock Style="{StaticResource RackUnit}"/>
-                                            <TextBlock Text="{Binding ReverbWet, StringFormat={}{0:0.00}}" Style="{StaticResource RackValue}" Width="40"/>
+                                            <TextBlock Text="{Binding ReverbWet, StringFormat={}{0:0.00}}" Style="{StaticResource RackValue}"/>
                                             <Slider Width="56" Minimum="0" Maximum="0.4" SmallChange="0.01" LargeChange="0.1"
                                                     Value="{Binding ReverbWet, Mode=TwoWay}" AutomationProperties.Name="Reverb wet"/>
                                         </DockPanel>
                                         <TextBlock Text="Wet stops at 0.40: that is the send's ceiling, not the slider's."
-                                                   Style="{StaticResource RackCaption}" TextWrapping="Wrap"
-                                                   Margin="0,6,0,0"/>
+                                                   Style="{StaticResource RackNote}" TextWrapping="Wrap"/>
                                     </StackPanel>
 
                                     <!-- Pitch shifter: last stage in StripParameters, so it sits after
@@ -519,6 +552,9 @@
                                          22 ms, but that is the splice catching up, not the steady
                                          latency, so the caption names the means only. -->
                                     <StackPanel Width="180" Margin="0,0,10,3">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
+                                        </StackPanel.Resources>
                                         <DockPanel Tag="pitch.on" PreviewMouseLeftButtonDown="OnStripValueDoubleClick">
                                             <TextBlock Text="PITCH" Style="{StaticResource RackGroupTitle}"/>
                                             <ToggleButton HorizontalAlignment="Left" Style="{StaticResource RackBandGate}"
@@ -534,15 +570,15 @@
                                             <!-- Signed, three sections. The EQ rows use the same format:
                                                  an explicit + makes direction readable, and zero falls
                                                  through to the last section as "0.0" rather than "+0.0".
-                                                 "+12.0" and "-12.0" are both five glyphs, so a 40 px box
+                                                 "+12.0" and "-12.0" are both five glyphs, about 27 px
+                                                 in Consolas at 10, so the shared 34 px value box
                                                  holds the extremes with room to spare. -->
-                                            <TextBlock Text="{Binding PitchShiftSemitones, StringFormat={}{0:+0.0;-0.0;0.0}}" Style="{StaticResource RackValue}" Width="40"/>
+                                            <TextBlock Text="{Binding PitchShiftSemitones, StringFormat={}{0:+0.0;-0.0;0.0}}" Style="{StaticResource RackValue}"/>
                                             <Slider Width="56" Minimum="-12" Maximum="12" SmallChange="0.1" LargeChange="1"
                                                     Value="{Binding PitchShiftSemitones, Mode=TwoWay}" AutomationProperties.Name="Pitch shift semitones"/>
                                         </DockPanel>
                                         <TextBlock Text="Vocal lands about 9 ms late shifting up, 11 ms down."
-                                                   Style="{StaticResource RackCaption}" TextWrapping="Wrap"
-                                                   Margin="0,6,0,0"/>
+                                                   Style="{StaticResource RackNote}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </WrapPanel>
                             </DataTemplate>
