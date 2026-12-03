@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Wrapper so the sys crate's plain `meson setup ...` call cross-compiles for Windows.
+# Injects --cross-file after the `setup` subcommand. All other meson calls pass through.
+CROSS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/cross-windows-gnu.ini"
+if [[ "${1:-}" == "setup" ]]; then
+  shift
+  exec /usr/bin/meson setup --cross-file "$CROSS" "$@"
+fi
+exec /usr/bin/meson "$@"

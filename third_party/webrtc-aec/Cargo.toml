@@ -1,0 +1,25 @@
+[package]
+name = "jbaec"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[lib]
+name = "jbaec"
+crate-type = ["cdylib"]
+
+[features]
+default = ["bundled"]
+bundled = ["webrtc-audio-processing/bundled"]
+
+[dependencies]
+webrtc-audio-processing = "2"
+webrtc-audio-processing-config = "2"
+
+[patch.crates-io]
+webrtc-audio-processing-sys = { path = "vendor/webrtc-audio-processing-sys-2.1.0" }
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"

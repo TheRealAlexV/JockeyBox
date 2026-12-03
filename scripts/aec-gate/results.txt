@@ -1,0 +1,21 @@
+dll: C:\Dev\jb-aec-gate\bin\Release\net8.0\jbaec.dll (1527885 bytes)
+cold load: 2.4 ms
+
+case                 delay(ms)  frames_in  frames_out     ERLE(dB)
+-------------------  ---------  ---------  ----------  -----------
+single-talk                 20       1000        1000        21.51
+single-talk                 40       1000        1000        21.51
+single-talk                 60       1000        1000        21.53
+single-talk                 80       1000        1000        21.52
+single-talk                120       1000        1000        21.52
+double-talk(60ms)           60       1000        1000         9.10
+  same, talker at 2s         60       1000        1000         9.05   (supplementary)
+
+gate check                        value        threshold    result
+--------------------------------  -----------  -----------  ------
+ERLE 60ms single-talk                21.53 dB  >= 20 dB     PASS
+ERLE double-talk                      9.10 dB  <=  6 dB     FAIL
+frame count                           7000 / 7000      == in       PASS
+cold DLL load                          2.4 ms  < 1000 ms    PASS
+
+VERDICT: FAIL
