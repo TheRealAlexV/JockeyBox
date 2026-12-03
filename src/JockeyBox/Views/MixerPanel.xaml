@@ -231,6 +231,43 @@
                  channel rows below, so CH and PAD sit over the values they label.
                  As a DockPanel this docked from the right edge with 26 px number
                  cells and put PAD 36 px right of the rows' PAD. -->
+            <!-- The two facts the column row cannot hold: how many devices the rack is
+                 mixing, and which strip the EQ is editing. In the row they had to share
+                 the name column, which is 60 px at the dock's 414 px width (54 floor and
+                 6 of slack) and already trims "CHANNEL STRIP" at 69.5. A count beside it
+                 is 36.5 and would cost the label its last characters; "editing <name>"
+                 against a real endpoint name is 145-234 and would cost the label all of
+                 it. On a line of its own the lane has the full 374 px, so both fit with
+                 over 100 px to spare, and only a name longer than the lane trims. The
+                 count sits in the Auto column so it never trims; the name gives way. -->
+            <Grid Margin="11,0,11,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding MicStripCountText}" FontSize="8.5"
+                           Foreground="{StaticResource TextDimBrush}"
+                           VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Margin="8,0,0,0" FontSize="8.5"
+                           Text="{Binding SelectedMicStrip.Name, StringFormat={}editing {0}}"
+                           Foreground="{StaticResource AccentABrush}"
+                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           ToolTip="{Binding SelectedMicStrip.Name, StringFormat={}editing {0}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock"
+                               BasedOn="{StaticResource {x:Type TextBlock}}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
             <Grid Margin="11,0,11,0">
                 <Grid.ColumnDefinitions>
                     <!-- 54 is the name's floor now: at the dock's narrowest the row is
@@ -247,15 +284,11 @@
                     <ColumnDefinition Width="44"/>
                     <ColumnDefinition Width="34"/>
                 </Grid.ColumnDefinitions>
-                <!-- One label, trimmed. Three docked texts cannot share this column: a star
-                     column's wish is its child's wish, so "2 devices" and "editing <name>"
-                     pushed the whole header past the dock and printed over the loudness
-                     caption. They live in the tooltip now; the rows carry the names. -->
+                <!-- One label, trimmed: the count and the edited name have their own line
+                     above, so this column carries only the word the rows are labelled by. -->
                 <TextBlock Grid.Column="0" Text="CHANNEL STRIP" FontSize="9"
                            FontWeight="Bold" Foreground="{StaticResource TextDimBrush}"
-                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                           AutomationProperties.Name="{Binding SelectedMicStrip.Name, StringFormat={}Editing {0}}"
-                           ToolTip="{Binding SelectedMicStrip.Name, StringFormat={}editing {0}}"/>
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 <TextBlock Grid.Column="1" Grid.ColumnSpan="5" Text="MIXER"
                            Style="{StaticResource RackCaption}"
                            HorizontalAlignment="Right" VerticalAlignment="Center"
