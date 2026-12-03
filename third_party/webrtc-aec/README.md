@@ -50,20 +50,30 @@ never fires and `normal_tuning` (lf transparent 0.3, suppress 0.4) suppresses th
 mixture. Raising `enr_threshold` lets it fire; raising the `nearend_tuning` masks
 makes the nearend state fully transparent.
 
-### Recommended config
+### Recommended config (real content)
+
+The fully transparent version below passes on synthetic signals but over-triggers on
+real music: single-talk ERLE drops from 26 dB (stock) to 20.3/19.8 dB and the bass
+piece falls under the 20 dB gate. The shipped recommendation keeps a small suppressor
+floor during the near-end state, which costs 0.1 dB of speech preservation and buys
+2 dB of echo suppression:
 
 ```
 suppressor.dominant_nearend_detection.enr_threshold=4
 suppressor.dominant_nearend_detection.snr_threshold=10
-suppressor.nearend_tuning.mask_lf.enr_transparent=10
-suppressor.nearend_tuning.mask_lf.enr_suppress=10.1
-suppressor.nearend_tuning.mask_hf.enr_transparent=10
-suppressor.nearend_tuning.mask_hf.enr_suppress=10.1
+suppressor.nearend_tuning.mask_lf.enr_transparent=2.0
+suppressor.nearend_tuning.mask_lf.enr_suppress=2.2
+suppressor.nearend_tuning.mask_hf.enr_transparent=1.0
+suppressor.nearend_tuning.mask_hf.enr_suppress=1.2
 ```
 
-Result: single-talk 21.53 dB, double-talk 3.13 dB, lone talker -0.01 dB. A more
-conservative variant (`grad3-lf4`, lf 4.0/4.2, hf 2.0/2.5) gives 4.15 dB and keeps
-about 1 dB of residual-echo suppression; see `../../scripts/aec-gate/results.txt`.
+Real content (30 s excerpts, 40 ms echo at 0.5 gain, real libriVox speech): single-talk
+21.4 dB bass / 23.5 dB vocal, double-talk talker at -1.4 dB (bass) and -3.5 dB (vocal),
+lone talker +0.04 dB. Stock AEC3 is -1.9 dB and -6.1 dB on the same talker. See
+`../../scripts/aec-gate/README.md` for the full table and the audition WAVs.
+
+The APM output lags the input by 430 samples (8.96 ms); a product integration must
+account for that.
 
 ## What was built
 

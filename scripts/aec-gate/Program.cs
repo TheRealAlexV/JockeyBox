@@ -233,8 +233,11 @@ internal static class Program
                        st60.FramesIn, st60.FramesOut);
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--real")
+            return RealCases.Run(args.Length > 1 ? args[1] : "materials");
+
         string dll = Path.Combine(AppContext.BaseDirectory, "jbaec.dll");
         double loadMs;
         long sizeBytes = -1;
