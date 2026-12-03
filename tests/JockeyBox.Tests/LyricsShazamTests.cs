@@ -155,10 +155,12 @@ public class LyricsShazamTests
     public async Task CachedUnexpiredToken_SkipsValidate()
     {
         var token = Jwt(DateTimeOffset.UtcNow.AddDays(10));
-        var cachePath = TempCachePath();
+        var cacheDir = TempCacheDir();
+        var tokenFile = Path.Combine(cacheDir, TokenFileName);
         try
         {
-            File.WriteAllText(cachePath, JsonSerializer.Serialize(new
+            Directory.CreateDirectory(cacheDir);
+            File.WriteAllText(tokenFile, JsonSerializer.Serialize(new
             {
                 token,
                 exp = DateTimeOffset.UtcNow.AddDays(10).ToUnixTimeSeconds(),
@@ -166,7 +168,7 @@ public class LyricsShazamTests
 
             var requested = new List<string>();
             var doc = await FetchAsync(SongPage(FlightChunk(SimpleFlight())),
-                cachePath: cachePath, requested: requested);
+                cacheDir: cacheDir, requested: requested);
 
             Assert.NotNull(doc);
             Assert.DoesNotContain(requested, url =>
@@ -176,17 +178,19 @@ public class LyricsShazamTests
         }
         finally
         {
-            File.Delete(cachePath);
+            Directory.Delete(cacheDir, recursive: true);
         }
     }
 
     [Fact]
     public async Task ExpiredToken_TriggersExactlyOneValidate()
     {
-        var cachePath = TempCachePath();
+        var cacheDir = TempCacheDir();
+        var tokenFile = Path.Combine(cacheDir, TokenFileName);
         try
         {
-            File.WriteAllText(cachePath, JsonSerializer.Serialize(new
+            Directory.CreateDirectory(cacheDir);
+            File.WriteAllText(tokenFile, JsonSerializer.Serialize(new
             {
                 token = Jwt(DateTimeOffset.UtcNow.AddDays(-1)),
                 exp = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds(),
@@ -194,20 +198,20 @@ public class LyricsShazamTests
 
             var requested = new List<string>();
             var doc = await FetchAsync(SongPage(FlightChunk(SimpleFlight())),
-                cachePath: cachePath, requested: requested);
+                cacheDir: cacheDir, requested: requested);
 
             Assert.NotNull(doc);
             Assert.Single(requested, url =>
                 url.Contains("/services/musickit/validate", StringComparison.Ordinal));
 
             // The refreshed token is persisted with its exp claim.
-            using var cache = JsonDocument.Parse(File.ReadAllText(cachePath));
+            using var cache = JsonDocument.Parse(File.ReadAllText(tokenFile));
             Assert.True(cache.RootElement.GetProperty("exp").GetInt64()
                 > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         }
         finally
         {
-            File.Delete(cachePath);
+            Directory.Delete(cacheDir, recursive: true);
         }
     }
 
@@ -216,12 +220,12 @@ public class LyricsShazamTests
     {
         string? origin = null;
         var requested = new List<string>();
-        var cachePath = TempCachePath();
+        var cacheDir = TempCacheDir();
         try
         {
             await FetchAsync(
                 SongPage(FlightChunk(SimpleFlight())),
-                cachePath: cachePath,
+                cacheDir: cacheDir,
                 requested: requested,
                 onApple: request => origin = request.Headers.TryGetValues("Origin", out var values)
                     ? string.Join(",", values)
@@ -229,7 +233,7 @@ public class LyricsShazamTests
         }
         finally
         {
-            File.Delete(cachePath);
+            Directory.Delete(cacheDir, recursive: true);
         }
 
         // Without this header Apple answers 401 with an empty body, which would
@@ -246,6 +250,113 @@ public class LyricsShazamTests
         Assert.NotEmpty(doc!.Lines);
         Assert.All(doc.Lines, line => Assert.Null(line.Words));
         Assert.False(doc.HasWordTimings);
+    }
+
+    [Fact]
+    public async Task WrongArtistCoverWithLyrics_IsRejected_WhenTheUnfilteredSearchHadSeveralHits()
+    {
+        // The correct artist's row has no lyrics, so filtering leaves only a
+        // wrong-artist cover of near-identical length. The artist gate must be
+        // decided from the two-hit search, not from the one surviving row.
+        const string search =
+            """
+            {"results":{"songs":{"data":[
+              {"id":"1499378613","attributes":{"name":"Save Your Tears","artistName":"The Weeknd",
+               "durationInMillis":215627,"hasLyrics":false}},
+              {"id":"1440935467","attributes":{"name":"Save Your Tears","artistName":"Some Cover Band",
+               "durationInMillis":215700,"hasLyrics":true}}
+            ]}}}
+            """;
+
+        var pageRequested = false;
+        var doc = await FetchAsync(
+            search: search, pageHtml: null, onPage: () => pageRequested = true);
+
+        Assert.Null(doc);
+        Assert.False(pageRequested, "a wrong-artist cover must never reach the page fetch");
+    }
+
+    [Fact]
+    public async Task NumericStartTimes_AreSynced()
+    {
+        var payload =
+            """
+            {"lyrics":{"lyricLines":[
+              {"content":"line one","startTimeInSeconds":12.34,"endTimeInSeconds":15.6},
+              {"content":"line two","startTimeInSeconds":16,"endTimeInSeconds":18}
+            ]}}
+            """;
+
+        var doc = await FetchAsync(SongPage(FlightChunk(payload)));
+
+        Assert.NotNull(doc);
+        Assert.True(doc!.Synced);
+        Assert.Equal(12_340, (int)doc.Lines[0].Time.TotalMilliseconds);
+        Assert.Equal(16_000, (int)doc.Lines[1].Time.TotalMilliseconds);
+    }
+
+    [Fact]
+    public async Task RevokedCachedToken_IsClearedOn401_SoTheNextLookupRevalidates()
+    {
+        var cacheDir = TempCacheDir();
+        var tokenFile = Path.Combine(cacheDir, TokenFileName);
+        try
+        {
+            Directory.CreateDirectory(cacheDir);
+            File.WriteAllText(tokenFile, JsonSerializer.Serialize(new
+            {
+                token = Jwt(DateTimeOffset.UtcNow.AddDays(10)),
+                exp = DateTimeOffset.UtcNow.AddDays(10).ToUnixTimeSeconds(),
+            }));
+
+            var requested = new List<string>();
+            var first = await FetchAsync(
+                SongPage(FlightChunk(SimpleFlight())),
+                cacheDir: cacheDir,
+                requested: requested,
+                appleStatus: HttpStatusCode.Unauthorized);
+
+            Assert.Null(first);
+            Assert.False(File.Exists(tokenFile), "HTTP 401 must drop the revoked token");
+
+            // With the token gone, the next lookup validates exactly once.
+            await FetchAsync(
+                SongPage(FlightChunk(SimpleFlight())), cacheDir: cacheDir, requested: requested);
+            Assert.Single(requested, url =>
+                url.Contains("/services/musickit/validate", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(cacheDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TruncatedTokenCache_CostsExactlyOneValidate()
+    {
+        var cacheDir = TempCacheDir();
+        var tokenFile = Path.Combine(cacheDir, TokenFileName);
+        try
+        {
+            Directory.CreateDirectory(cacheDir);
+            File.WriteAllText(tokenFile, "{\"token\":\"abc\",\"exp\":"); // truncated mid-write
+
+            var requested = new List<string>();
+            await FetchAsync(
+                SongPage(FlightChunk(SimpleFlight())), cacheDir: cacheDir, requested: requested);
+            await FetchAsync(
+                SongPage(FlightChunk(SimpleFlight())), cacheDir: cacheDir, requested: requested);
+
+            Assert.Equal(1, requested.Count(url =>
+                url.Contains("/services/musickit/validate", StringComparison.Ordinal)));
+            using var cache = JsonDocument.Parse(File.ReadAllText(tokenFile));
+            Assert.True(cache.RootElement.GetProperty("exp").GetInt64()
+                > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        }
+        finally
+        {
+            Directory.Delete(cacheDir, recursive: true);
+        }
     }
 
     // ------------------------------------------------------------- fixtures
@@ -298,16 +409,19 @@ public class LyricsShazamTests
             .Replace('+', '-')
             .Replace('/', '_');
 
-    private static string TempCachePath()
-        => Path.Combine(Path.GetTempPath(), "jb-shazam-" + Guid.NewGuid().ToString("N") + ".json");
+    private static string TempCacheDir()
+        => Path.Combine(Path.GetTempPath(), "jb-shazam-" + Guid.NewGuid().ToString("N"));
+
+    private const string TokenFileName = "shazam-token.json";
 
     private static Task<LyricsDocument?> FetchAsync(
         string? pageHtml,
         string search = SearchWithLyrics,
-        string? cachePath = null,
+        string? cacheDir = null,
         List<string>? requested = null,
         Action? onPage = null,
-        Action<HttpRequestMessage>? onApple = null)
+        Action<HttpRequestMessage>? onApple = null,
+        HttpStatusCode appleStatus = HttpStatusCode.OK)
     {
         var token = Jwt(DateTimeOffset.UtcNow.AddDays(10));
 
@@ -329,6 +443,7 @@ public class LyricsShazamTests
             if (url.Contains("api.music.apple.com", StringComparison.Ordinal))
             {
                 onApple?.Invoke(request);
+                if (appleStatus != HttpStatusCode.OK) return new HttpResponseMessage(appleStatus);
                 return Json(search);
             }
 
@@ -341,7 +456,7 @@ public class LyricsShazamTests
             throw new InvalidOperationException($"unexpected request: {url}");
         }));
 
-        var provider = new ShazamProvider(http, cachePath ?? TempCachePath());
+        var provider = new ShazamProvider(http, cacheDir ?? TempCacheDir());
         return provider.GetLyricsAsync(Track(), CancellationToken.None);
     }
 

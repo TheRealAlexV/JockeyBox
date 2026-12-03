@@ -82,12 +82,19 @@ internal static partial class LyricsMatch
     /// <summary>
     /// Index of the acceptable hit with the closest duration, or -1. Artist must
     /// match unless the search returned a single hit; the title always must.
+    /// <paramref name="requireArtistOverride"/> lets a caller that filtered its
+    /// hits state the exemption from the unfiltered list.
     /// </summary>
-    internal static int SelectBest(IReadOnlyList<LyricsCandidate> hits, TrackEntry track)
+    internal static int SelectBest(
+        IReadOnlyList<LyricsCandidate> hits, TrackEntry track, bool? requireArtistOverride = null)
     {
         if (hits.Count == 0) return -1;
 
-        var requireArtist = hits.Count > 1;
+        // The artist exemption must be decided on the provider's UNFILTERED hit
+        // list, not on whatever subset reached here: a caller that pre-filters
+        // (Shazam drops hasLyrics:false covers) can leave one survivor and wrongly
+        // look like a single unambiguous hit.
+        var requireArtist = requireArtistOverride ?? hits.Count > 1;
         int best = -1;
         var bestDelta = TimeSpan.MaxValue;
 

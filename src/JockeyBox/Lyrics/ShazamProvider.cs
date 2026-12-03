@@ -66,15 +66,19 @@ public partial class ShazamProvider : ILyricsProvider
     private readonly string _tokenCachePath;
 
     public ShazamProvider(HttpClient http)
-        : this(http, Path.Combine(AppPaths.Home, "lyrics", TokenFileName))
+        : this(http, Path.Combine(AppPaths.Home, "lyrics"))
     {
     }
 
-    /// <summary>Test seam: an explicit token cache file instead of %APPDATA%.</summary>
-    internal ShazamProvider(HttpClient http, string tokenCachePath)
+    /// <summary>
+    /// The token lives beside the lyric cache. Passing the directory in (rather
+    /// than hardcoding %APPDATA%) keeps the token and the documents under the same
+    /// test/embedding seam, so a redirected cache cannot leave the token behind.
+    /// </summary>
+    public ShazamProvider(HttpClient http, string cacheDir)
     {
         _http = http;
-        _tokenCachePath = tokenCachePath;
+        _tokenCachePath = Path.Combine(cacheDir, TokenFileName);
     }
 
     public string Id => "shazam";
@@ -118,7 +122,9 @@ public partial class ShazamProvider : ILyricsProvider
             if (searchJson is null) return null;
 
             // A hit without lyrics would only burn the gated page fetch.
-            var hits = ParseHits(searchJson).Where(h => h.HasLyrics).ToList();
+            var allHits = ParseHits(searchJson);
+            var requireArtist = allHits.Count > 1;
+            var hits = allHits.Where(h => h.HasLyrics).ToList();
             if (hits.Count == 0)
             {
                 LyricsTrace.Note(Id, "no hit with lyrics");
@@ -128,7 +134,7 @@ public partial class ShazamProvider : ILyricsProvider
             var candidates = hits
                 .Select(h => new LyricsCandidate(h.Title, h.Artist, h.Duration))
                 .ToList();
-            var index = LyricsMatch.SelectBest(candidates, track);
+            var index = LyricsMatch.SelectBest(candidates, track, requireArtist);
             if (index < 0)
             {
                 LyricsTrace.Note(Id, $"no matching song ({hits.Count} hits)");
@@ -263,16 +269,33 @@ public partial class ShazamProvider : ILyricsProvider
             var directory = Path.GetDirectoryName(_tokenCachePath);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
 
-            File.WriteAllText(_tokenCachePath,
+            // Write beside the target and rename: a crash mid-write then leaves a
+            // stray .tmp, never a truncated token file that every launch would
+            // treat as absent and revalidate (one gated fetch per launch).
+            var tmp = _tokenCachePath + ".tmp";
+            File.WriteAllText(tmp,
                 JsonSerializer.Serialize(new
                 {
                     token,
                     exp = expiresAtUtc.ToUnixTimeSeconds(),
                 }));
+            File.Move(tmp, _tokenCachePath, overwrite: true);
         }
         catch (Exception)
         {
             // Losing the cache costs budget, not correctness.
+        }
+    }
+
+    private void TryDeleteTokenCache()
+    {
+        try
+        {
+            if (File.Exists(_tokenCachePath)) File.Delete(_tokenCachePath);
+        }
+        catch (Exception)
+        {
+            // A failed delete just means the next lookup may hit the 401 again.
         }
     }
 
@@ -508,7 +531,7 @@ public partial class ShazamProvider : ILyricsProvider
                 var content = Str(line, "content");
                 if (string.IsNullOrWhiteSpace(content)) continue;
 
-                var time = ParseSeconds(Str(line, "startTimeInSeconds"));
+                var time = ParseSeconds(StrOrNumber(line, "startTimeInSeconds"));
                 if (time > TimeSpan.Zero) anyTimed = true;
 
                 lines.Add(new LyricLine(time, content));
@@ -636,6 +659,18 @@ public partial class ShazamProvider : ILyricsProvider
         configure(request);
 
         using var response = await _http.SendAsync(request, ct);
+
+        // A 401 means the cached bearer token was revoked or rotated before its
+        // exp claim. Drop the cache so the next lookup revalidates instead of
+        // failing every search for the token's remaining (up to 31-day) life.
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            TryDeleteTokenCache();
+            ProviderLog.WarnOnce(logKey, "shazam: search rejected the cached token (HTTP 401); clearing it");
+            LyricsTrace.Note(Id, "search HTTP 401 (token cleared)");
+            return null;
+        }
+
         if (!response.IsSuccessStatusCode)
         {
             ProviderLog.WarnOnce(logKey,
@@ -651,6 +686,22 @@ public partial class ShazamProvider : ILyricsProvider
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
+
+    /// <summary>
+    /// A string or a JSON number as its raw text. Apple's flight payload has
+    /// emitted <c>startTimeInSeconds</c> both ways; reading only strings silently
+    /// zeroed every timestamp and downgraded a synced page to an unsynced fallback.
+    /// </summary>
+    private static string StrOrNumber(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value)) return "";
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString() ?? "",
+            JsonValueKind.Number => value.GetRawText(),
+            _ => "",
+        };
+    }
 
     [GeneratedRegex(@"self\.__next_f\.push\(\[1,(""(?:[^""\\]|\\.)*"")\]\)")]
     private static partial Regex FlightChunkRegex();

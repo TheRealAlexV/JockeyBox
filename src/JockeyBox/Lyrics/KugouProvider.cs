@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using JockeyBox.Library;
 
 namespace JockeyBox.Lyrics;
@@ -31,6 +32,10 @@ public class KugouProvider : ILyricsProvider
     private const string SearchEndpoint = "https://complexsearch.kugou.com/v2/search/song";
     private const string CandidateEndpoint = "https://krcs.kugou.com/search";
     private const string DownloadEndpoint = "https://lyrics.kugou.com/download";
+
+    /// <summary>An LRC timestamp at the head of a line: [mm:ss], [mm:ss.xx], [mm:ss:xxx].</summary>
+    private static readonly Regex LrcTimestampRegex =
+        new(@"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]", RegexOptions.Compiled);
 
     private readonly HttpClient _http;
     private readonly TimeSpan _betweenCalls;
@@ -96,7 +101,7 @@ public class KugouProvider : ILyricsProvider
                 + $"&duration={(int)Math.Round(song.Duration.TotalSeconds)}"
                 + $"&hash={Uri.EscapeDataString(song.Hash)}";
 
-            var candidateJson = await GetAsync(candidateUrl, logKey, "candidate", ct);
+            var (candidateJson, _) = await GetAsync(candidateUrl, logKey, "candidate", ct);
             if (candidateJson is null) return null;
 
             var lyricCandidate = PickCandidate(candidateJson);
@@ -112,13 +117,13 @@ public class KugouProvider : ILyricsProvider
                 + $"&accesskey={Uri.EscapeDataString(candidate.AccessKey)}"
                 + "&fmt=lrc&charset=utf8";
 
-            var downloadJson = await GetAsync(downloadUrl, logKey, "download", ct);
+            var (downloadJson, _) = await GetAsync(downloadUrl, logKey, "download", ct);
             if (downloadJson is null) return null;
 
             var lrc = DecodeLyric(downloadJson);
             if (lrc is null)
             {
-                LyricsTrace.Note(Id, "empty lyric download");
+                LyricsTrace.Note(Id, "payload was not LRC");
                 return null;
             }
 
@@ -276,51 +281,105 @@ public class KugouProvider : ILyricsProvider
         if (string.IsNullOrWhiteSpace(base64)) return null;
 
         var text = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
-        return string.IsNullOrWhiteSpace(text) ? null : text;
+        return LooksLikeLrc(text) ? text : null;
     }
 
     /// <summary>
-    /// One search, retried once: Kugou occasionally answers an empty 200 to a
-    /// rapid repeat and succeeds on the next try. An empty result is a miss, not
-    /// a success with zero hits.
+    /// True when the decoded bytes are real LRC text. A binary KRC body or a GBK
+    /// payload decodes to replacement characters/control bytes and sometimes no
+    /// timestamps at all; <see cref="LrcParser"/> would otherwise accept that
+    /// mojibake as untimed plain text and cache it with no TTL.
+    /// </summary>
+    internal static bool LooksLikeLrc(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        foreach (var c in text)
+        {
+            if (c == '\uFFFD') return false;
+            if (char.IsControl(c) && c != '\t' && c != '\r' && c != '\n') return false;
+        }
+
+        return LrcTimestampRegex.IsMatch(text);
+    }
+
+    /// <summary>
+    /// One search. Only transport failures and 5xx/429 are retried: a 200 with
+    /// <c>total: 0</c> is a deterministic signature mismatch, and retrying it just
+    /// re-sends the same URL and signature to fail identically.
     /// </summary>
     private async Task<List<SongHit>?> SearchWithRetryAsync(
         string keyword, long epochMs, string logKey, CancellationToken ct)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            var json = await GetAsync(BuildSearchUrl(epochMs, keyword), logKey, "search", ct);
-            if (json is null) return null;
+            var (json, retryable) = await GetAsync(
+                BuildSearchUrl(epochMs, keyword), logKey, "search", ct);
+            if (json is null)
+            {
+                if (retryable && attempt == 0)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                    continue;
+                }
+                return null;
+            }
 
             var (total, hits) = ParseSearch(json);
             if (total > 0 && hits.Count > 0) return hits;
 
-            if (attempt == 0) await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            // total == 0: the deterministic miss. Retrying cannot change it.
+            LyricsTrace.Note(Id, "empty search result");
+            return null;
         }
 
-        LyricsTrace.Note(Id, "empty search result");
         return null;
     }
 
-    private async Task<string?> GetAsync(string url, string logKey, string stage, CancellationToken ct)
+    private async Task<(string? Json, bool Retryable)> GetAsync(
+        string url, string logKey, string stage, CancellationToken ct)
     {
-        using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct);
-
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        HttpResponseMessage response;
+        try
         {
-            ProviderLog.WarnOnce(logKey, "kugou: rate limited; skipping this track");
-            LyricsTrace.Note(Id, "429 rate limited");
-            return null;
+            response = await _http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (HttpRequestException ex)
+        {
+            ProviderLog.WarnOnce(logKey, $"kugou: transport failure on {stage}: {ex.Message}");
+            LyricsTrace.Note(Id, $"transport failure ({stage})");
+            return (null, true);
         }
 
-        if (!response.IsSuccessStatusCode)
+        using (response)
         {
-            ProviderLog.WarnOnce(logKey, $"kugou: HTTP {(int)response.StatusCode} on {stage}");
-            LyricsTrace.Note(Id, $"HTTP {(int)response.StatusCode} ({stage})");
-            return null;
-        }
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                ProviderLog.WarnOnce(logKey, "kugou: rate limited; will retry once");
+                LyricsTrace.Note(Id, "429 rate limited");
+                return (null, true);
+            }
 
-        return await response.Content.ReadAsStringAsync(ct);
+            if ((int)response.StatusCode >= 500)
+            {
+                ProviderLog.WarnOnce(logKey, $"kugou: HTTP {(int)response.StatusCode} on {stage}");
+                LyricsTrace.Note(Id, $"HTTP {(int)response.StatusCode} ({stage})");
+                return (null, true);
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                ProviderLog.WarnOnce(logKey, $"kugou: HTTP {(int)response.StatusCode} on {stage}");
+                LyricsTrace.Note(Id, $"HTTP {(int)response.StatusCode} ({stage})");
+                return (null, false);
+            }
+
+            return (await response.Content.ReadAsStringAsync(ct), false);
+        }
     }
 
     private static string Str(JsonElement element, string name)

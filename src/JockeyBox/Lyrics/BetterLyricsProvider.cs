@@ -67,9 +67,11 @@ public class BetterLyricsProvider : ILyricsProvider
                     ? $"&d={(int)Math.Round(track.Duration.TotalSeconds)}"
                     : "");
 
-            if (!await Budget.WaitAsync(ct))
+            if (!Budget.TryTake())
             {
-                LyricsTrace.Note(Id, "local rate budget exhausted");
+                // Skip instead of sleeping: a 4-second wait here stalls every
+                // provider behind us in the chain before it is even asked.
+                LyricsTrace.Note(Id, "rate budget empty; skipped");
                 return null;
             }
 

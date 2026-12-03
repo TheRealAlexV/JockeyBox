@@ -12,9 +12,10 @@ using Xunit;
 namespace JockeyBox.Tests;
 
 /// <summary>
-/// NetEase provider, exercised offline against a stubbed handler. The two miss
+/// NetEase provider, exercised offline against a stubbed handler. The miss
 /// shapes are the ones that would otherwise become an empty document: a pure
-/// instrumental (<c>qfy: true</c>) and an empty <c>lrc.lyric</c>.
+/// instrumental (<c>pureMusic: true</c>), an empty <c>lrc.lyric</c>, an HTML body
+/// under HTTP 200, and the <c>uncollected</c>/<c>nolyric</c>/non-200 flags.
 /// </summary>
 public class LyricsNeteaseTests
 {
@@ -34,10 +35,45 @@ public class LyricsNeteaseTests
         """;
 
     [Fact]
-    public async Task InstrumentalTrack_QfyTrue_ReturnsNull()
+    public async Task InstrumentalTrack_PureMusicTrue_ReturnsNull()
     {
         var doc = await FetchAsync(
-            """{"code":200,"qfy":true,"lrc":{"lyric":"[00:01.000]x"}}""");
+            """{"code":200,"qfy":false,"pureMusic":true,"lrc":{"lyric":"[00:01.000]纯音乐，请欣赏"}}""");
+
+        Assert.Null(doc);
+    }
+
+    [Fact]
+    public async Task HtmlBodyWithHttp200_ReturnsNull()
+    {
+        var doc = await FetchAsync("<html><body><h1>404 Not Found</h1></body></html>");
+
+        Assert.Null(doc);
+    }
+
+    [Fact]
+    public async Task UncollectedFlag_ReturnsNull()
+    {
+        var doc = await FetchAsync(
+            """{"code":200,"uncollected":true,"lrc":{"lyric":"[00:00.000]暂无歌词"}}""");
+
+        Assert.Null(doc);
+    }
+
+    [Fact]
+    public async Task NoLyricFlag_ReturnsNull()
+    {
+        var doc = await FetchAsync(
+            """{"code":200,"nolyric":true,"lrc":{"lyric":"[00:00.000]x"}}""");
+
+        Assert.Null(doc);
+    }
+
+    [Fact]
+    public async Task Non200Code_ReturnsNull()
+    {
+        var doc = await FetchAsync(
+            """{"code":500,"lrc":{"lyric":"[00:01.000]x"}}""");
 
         Assert.Null(doc);
     }

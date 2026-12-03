@@ -47,23 +47,46 @@ public class LyricsService
     /// <summary>Provider id of the local .lrc sidecar (never cached - users edit it live).</summary>
     public const string SidecarSourceId = "lrc";
 
-    private static List<ILyricsProvider> BuildDefaultProviders(HttpClient http, AppSettings settings) => new()
+    private static List<ILyricsProvider> BuildDefaultProviders(
+        HttpClient http, AppSettings settings, string cacheDir)
     {
-        new LrcSidecarProvider(),
-        new LrcmuxProvider(http),
-        new BetterLyricsProvider(http),
-        new UnisonProvider(http),
-        new SpotifyColorLyricsProvider(http, settings),
-        new SpotifyLyricsApiProvider(http, settings),
-        new LrclibProvider(http),
-        new NetEaseProvider(http),
-        new KugouProvider(http),
-        new ShazamProvider(http),
-    };
+        var providers = new List<ILyricsProvider>
+        {
+            new LrcSidecarProvider(),
+            new LrcmuxProvider(http),
+            new BetterLyricsProvider(http),
+            new UnisonProvider(http),
+            new SpotifyColorLyricsProvider(http, settings),
+            new SpotifyLyricsApiProvider(http, settings),
+            new LrclibProvider(http),
+        };
+
+        // The three scraped sources are opt-out, not opt-in: the operator asked for
+        // them, so they stay on by default. This setting is the single escape hatch.
+        if (settings.AllowUnofficialLyricSources)
+        {
+            providers.Add(new NetEaseProvider(http));
+            providers.Add(new KugouProvider(http));
+            providers.Add(new ShazamProvider(http, cacheDir));
+        }
+
+        return providers;
+    }
 
     private readonly List<ILyricsProvider> _providers;
     private readonly AppSettings _settings;
     private readonly string _cacheDir;
+
+    /// <summary>Scraped providers: cached entries from these never outrank a live licensed hit.</summary>
+    private static readonly HashSet<string> UnofficialSourceIds =
+        new(StringComparer.OrdinalIgnoreCase) { "netease", "kugou", "shazam" };
+
+    private static readonly TimeSpan MissCacheTtl = TimeSpan.FromHours(2);
+
+    private readonly Dictionary<string, DateTimeOffset> _recentMisses =
+        new(StringComparer.Ordinal);
+
+    private readonly object _missGate = new();
 
     public LyricsService(AppSettings settings)
         : this(settings, cacheDir: null, providers: null)
@@ -89,13 +112,13 @@ public class LyricsService
         };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("JockeyBox/1.0 (karaoke player)");
 
-        _providers = providers?.ToList() ?? BuildDefaultProviders(http, settings);
+        _cacheDir = cacheDir ?? Path.Combine(AppPaths.Home, "lyrics");
+        Directory.CreateDirectory(_cacheDir);
+
+        _providers = providers?.ToList() ?? BuildDefaultProviders(http, settings, _cacheDir);
 
         SourceNames = _providers.Select(p => p.Name).ToArray();
         SourceIds = _providers.Select(p => p.Id).ToArray();
-
-        _cacheDir = cacheDir ?? Path.Combine(AppPaths.Home, "lyrics");
-        Directory.CreateDirectory(_cacheDir);
     }
 
     /// <summary>Provider display names, in the priority order the chain tries them.</summary>
@@ -313,13 +336,31 @@ public class LyricsService
                 return (fittingSidecar, null);
         }
 
-        // 2. Per-source cache entries, highest-priority provider first. A
+        // Bounded negative cache: a track that just missed every provider is not
+        // re-walked (network included) on every play. Two hours is short enough
+        // that a provider recovering is noticed within a session, and the entry
+        // is in-memory only, so a restart retries immediately.
+        var missKey = CacheKey(track.Artist, track.Title, track.Duration, sourceId: null);
+        if (IsRecentMiss(missKey))
+        {
+            LyricsTrace.Note("cache", "recent miss; chain not re-walked");
+            return (null, null);
+        }
+
+        // 2. Per-source cached entries, highest-priority provider first. A
         //    source-specific entry beats the source-less legacy key below: every
         //    build wrote the legacy key for whichever provider answered first, so it
         //    can hold a different provider's document.
+        //
+        //    CACHE POLICY: a cache hit only wins inside its own tier. Licensed and
+        //    community sources are consulted here first because they are
+        //    authoritative; a scraped unofficial entry is held back until every
+        //    live licensed provider has had its chance, so a one-off scrape can
+        //    never outrank a licensed result forever. Repeat plays still avoid the
+        //    network for the same tier (the held-back entry is returned below).
         foreach (var provider in _providers)
         {
-            if (provider.Id == SidecarSourceId) continue;
+            if (provider.Id == SidecarSourceId || IsUnofficialSource(provider.Id)) continue;
             var cached = ReadCache(track, provider.Id);
             if (cached != null && !ShouldBypassCache(cached)
                 && Accept(cached, "cache") is { } fittingCached)
@@ -329,15 +370,17 @@ public class LyricsService
         // 3. Source-less cache entry: this build still writes one alongside the
         //    per-source key, so a document stays reachable when its provider id
         //    changes. Entries written by builds before the key version bump are
-        //    not addressable at all (see CacheKeyVersion).
+        //    not addressable at all (see CacheKeyVersion). Licensed-only, same rule
+        //    as above; an unofficial legacy entry is handled in step 5.
         var legacy = ReadCache(track, sourceId: null);
-        if (legacy != null && !ShouldBypassCache(legacy) && Accept(legacy, "legacy cache") is { } fittingLegacy)
+        if (legacy != null && !IsUnofficialSource(legacy.SourceId)
+            && !ShouldBypassCache(legacy) && Accept(legacy, "legacy cache") is { } fittingLegacy)
             return (fittingLegacy, null);
 
-        // 4. Live chain.
+        // 4. Live chain, licensed/community tier only.
         foreach (var provider in _providers)
         {
-            if (provider.Id == SidecarSourceId) continue;
+            if (provider.Id == SidecarSourceId || IsUnofficialSource(provider.Id)) continue;
             ct.ThrowIfCancellationRequested();
             var doc = await SafeGetAsync(provider, track, ct);
             if (doc == null) continue;
@@ -346,6 +389,35 @@ public class LyricsService
             WriteCache(track, fitting);
             // Keep the source-less key populated as well: it is the fallback when
             // the provider id is unknown or empty on a later read.
+            WriteCache(track, fitting, legacyKey: true);
+            return (fitting, null);
+        }
+
+        // 5. Cached unofficial entries, now that no live licensed source answered.
+        //    This is what keeps a repeat play offline.
+        foreach (var provider in _providers)
+        {
+            if (!IsUnofficialSource(provider.Id)) continue;
+            var cached = ReadCache(track, provider.Id);
+            if (cached != null && !ShouldBypassCache(cached)
+                && Accept(cached, "cache") is { } fittingCached)
+                return (fittingCached, null);
+        }
+
+        if (legacy != null && IsUnofficialSource(legacy.SourceId)
+            && !ShouldBypassCache(legacy) && Accept(legacy, "legacy cache") is { } fittingUnofficialLegacy)
+            return (fittingUnofficialLegacy, null);
+
+        // 6. Live unofficial chain, last.
+        foreach (var provider in _providers)
+        {
+            if (!IsUnofficialSource(provider.Id)) continue;
+            ct.ThrowIfCancellationRequested();
+            var doc = await SafeGetAsync(provider, track, ct);
+            if (doc == null) continue;
+            if (Accept(doc, "live") is not { } fitting) continue;
+
+            WriteCache(track, fitting);
             WriteCache(track, fitting, legacyKey: true);
             return (fitting, null);
         }
@@ -366,6 +438,7 @@ public class LyricsService
             return (null, caveat);
         }
 
+        RememberMiss(missKey);
         return (null, null);
     }
 
@@ -432,12 +505,46 @@ public class LyricsService
     /// </summary>
     private bool ShouldBypassCache(LyricsDocument cached)
     {
-        var oauth = new SpotifyOAuthService(_settings);
-        bool spotifyConfigured = oauth.IsLoggedIn
+        // Only the settings fields matter here: constructing SpotifyOAuthService
+        // per cached candidate allocated an undisposed HttpClient ten times per
+        // track change just to read these two strings.
+        bool spotifyConfigured = !string.IsNullOrWhiteSpace(_settings.SpotifyAccessToken)
+            || !string.IsNullOrWhiteSpace(_settings.SpotifyRefreshToken)
             || !string.IsNullOrWhiteSpace(_settings.LyricsApiBaseUrl);
         bool isLrclib = string.Equals(cached.SourceId, "lrclib", StringComparison.OrdinalIgnoreCase)
             || string.Equals(cached.Source, "LRCLIB", StringComparison.OrdinalIgnoreCase);
         return spotifyConfigured && isLrclib;
+    }
+
+    /// <summary>True for the three scraped providers (netease, kugou, shazam).</summary>
+    internal static bool IsUnofficialSource(string? sourceId) =>
+        !string.IsNullOrWhiteSpace(sourceId) && UnofficialSourceIds.Contains(sourceId);
+
+    private bool IsRecentMiss(string key)
+    {
+        lock (_missGate)
+        {
+            if (!_recentMisses.TryGetValue(key, out var until)) return false;
+            if (until > DateTimeOffset.UtcNow) return true;
+            _recentMisses.Remove(key);
+            return false;
+        }
+    }
+
+    private void RememberMiss(string key)
+    {
+        lock (_missGate)
+        {
+            _recentMisses[key] = DateTimeOffset.UtcNow + MissCacheTtl;
+
+            // Bound the map even if the process long outlives any single expiry.
+            if (_recentMisses.Count > 512)
+            {
+                var now = DateTimeOffset.UtcNow;
+                foreach (var stale in _recentMisses.Where(p => p.Value <= now).Select(p => p.Key).ToList())
+                    _recentMisses.Remove(stale);
+            }
+        }
     }
 
     /// <summary>Provider lookup by stable id; null for unknown/absent ids.</summary>
@@ -524,8 +631,15 @@ public class LyricsService
 
     private void WriteCache(TrackEntry track, LyricsDocument doc, bool legacyKey = false)
     {
+        // An unsynced scrape would pin the slot with no way for a later synced
+        // result to win, and the operator gets no hint that "Align Lyrics" could
+        // rescue it. Licensed/community unsynced results are still cached: some
+        // sources only ever provide plain text.
+        if (!doc.Synced && IsUnofficialSource(doc.SourceId)) return;
+
         try
         {
+            doc.FetchedAt = DateTimeOffset.UtcNow;
             var sourceId = legacyKey ? null : (string.IsNullOrWhiteSpace(doc.SourceId) ? null : doc.SourceId);
             if (!legacyKey && sourceId == null) return; // cannot key it safely
             File.WriteAllText(CachePath(track, sourceId), JsonSerializer.Serialize(doc));

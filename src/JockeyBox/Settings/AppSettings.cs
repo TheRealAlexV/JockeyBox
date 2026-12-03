@@ -392,6 +392,14 @@ public class AppSettings
     // Lyrics
     public string LyricsApiBaseUrl { get; set; } = "";
 
+    /// <summary>
+    /// Allow the three scraped (unofficial) lyric sources: NetEase, Kugou and
+    /// Shazam. Default is on because the operator asked for them; turn it off in
+    /// settings.json to keep the chain to licensed/community sources only. This
+    /// is a config escape hatch, deliberately not bound to any UI control.
+    /// </summary>
+    public bool AllowUnofficialLyricSources { get; set; } = true;
+
     // Spotify OAuth PKCE (replaces client ID/secret)
     /// <summary>OAuth access token (short-lived, auto-refreshed).</summary>
     [JsonIgnore]

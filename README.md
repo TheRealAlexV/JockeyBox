@@ -231,6 +231,8 @@ Out of the box the chain needs no setup (LRCLIB is the final line-level fallback
 3. In JockeyBox: Settings -> fill in Lyrics API base URL
    (e.g. `http://server:8091`), Client ID and Secret.
 
+JockeyBox also queries three scraped, unofficial sources - NetEase Cloud Music, Kugou Music and Shazam - when every licensed and community source misses. They are not licensed APIs and can change or disappear without notice; set `AllowUnofficialLyricSources` to `false` in `%APPDATA%\JockeyBox\settings.json` to exclude all three from the chain.
+
 ## Security notes
 
 - The Spotify **client secret is encrypted at rest** with Windows DPAPI

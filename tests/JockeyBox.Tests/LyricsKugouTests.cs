@@ -73,6 +73,76 @@ public class LyricsKugouTests
     }
 
     [Fact]
+    public void DecodeLyric_BinaryPayload_ReturnsNull()
+    {
+        var body = Convert.ToBase64String(new byte[] { 0x00, 0x01, 0x02, 0xFF, 0xFE, 0x7F });
+
+        Assert.Null(KugouProvider.DecodeLyric($$"""{"info":"OK","content":"{{body}}"}"""));
+    }
+
+    [Fact]
+    public void DecodeLyric_GbkMojibake_ReturnsNull()
+    {
+        // GBK "你好" plus a valid-looking timestamp: the bytes are invalid UTF-8,
+        // so decoding yields U+FFFD even though the line shape looks like LRC.
+        var bytes = new byte[] { 0xC4, 0xE3, 0xBA, 0xC3 }
+            .Concat(Encoding.ASCII.GetBytes("\n[00:01.00]x"))
+            .ToArray();
+        var body = Convert.ToBase64String(bytes);
+
+        Assert.Null(KugouProvider.DecodeLyric($$"""{"info":"OK","content":"{{body}}"}"""));
+    }
+
+    [Fact]
+    public async Task Search_EmptyTotal_IsNotRetried()
+    {
+        var handler = new CountingHandler(_ => JsonResponse(
+            """{"status":1,"data":{"total":0,"lists":[]}}"""));
+        using var http = new HttpClient(handler);
+
+        var doc = await new KugouProvider(http, TimeSpan.Zero).GetLyricsAsync(Track(), CancellationToken.None);
+
+        Assert.Null(doc);
+        Assert.Equal(1, handler.SearchCalls);
+    }
+
+    [Fact]
+    public async Task Search_ServerError_IsRetriedOnce()
+    {
+        const string search =
+            """
+            {"status":1,"data":{"total":1,"lists":[
+              {"FileName":"周杰伦 - 晴天","SingerName":"周杰伦","SongName":"晴天",
+               "AlbumName":"叶惠美","Duration":269,"FileHash":"HASH123","ID":12345}
+            ]}}
+            """;
+        const string candidates =
+            """
+            {"status":1,"candidates":[
+              {"id":"c1","accesskey":"a1","duration":269000,"score":50,"krctype":1,"product_from":"用户上传"}
+            ]}
+            """;
+
+        var searchCalls = 0;
+        var handler = new CountingHandler(request =>
+        {
+            var host = request.RequestUri!.Host;
+            if (host == "complexsearch.kugou.com")
+                return ++searchCalls == 1
+                    ? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+                    : JsonResponse(search);
+            if (host == "krcs.kugou.com") return JsonResponse(candidates);
+            return JsonResponse($$"""{"info":"OK","content":"{{Base64Lrc}}"}""");
+        });
+        using var http = new HttpClient(handler);
+
+        var doc = await new KugouProvider(http, TimeSpan.Zero).GetLyricsAsync(Track(), CancellationToken.None);
+
+        Assert.NotNull(doc);
+        Assert.Equal(2, handler.SearchCalls);
+    }
+
+    [Fact]
     public async Task ThreeCallFlow_ReturnsLineLevelDocument()
     {
         const string search =
@@ -162,5 +232,27 @@ public class LyricsKugouTests
             {
                 Content = new StringContent(_respond(request), Encoding.UTF8, "application/json"),
             });
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
+    private sealed class CountingHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;
+
+        public CountingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) => _respond = respond;
+
+        public int SearchCalls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.Host == "complexsearch.kugou.com") SearchCalls++;
+            return Task.FromResult(_respond(request));
+        }
     }
 }

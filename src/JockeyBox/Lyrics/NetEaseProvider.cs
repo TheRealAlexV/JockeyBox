@@ -13,8 +13,12 @@ namespace JockeyBox.Lyrics;
 /// Lyric:   GET https://music.163.com/api/song/lyric?id=&lt;id&gt;&amp;lv=-1&amp;kv=-1&amp;tv=-1
 ///
 /// The lyric endpoint answers <c>code: 200</c> with an HTML 404 body when the
-/// song has none, and marks pure instrumentals with <c>qfy: true</c>. Both are
-/// misses, not empty documents.
+/// song has none; that shape is detected before parsing and logged as a plain
+/// miss. Instrumentals are NOT marked by <c>qfy</c> on this endpoint: live probes
+/// returned <c>qfy: false</c> for two known piano instrumentals while setting
+/// <c>pureMusic: true</c> and a "纯音乐" placeholder lyric. An empty lyric, a
+/// <c>pureMusic</c> flag, <c>nolyric</c>, <c>uncollected</c> or a non-200 code is
+/// a miss, not an empty document.
 /// </summary>
 public class NetEaseProvider : ILyricsProvider
 {
@@ -63,6 +67,13 @@ public class NetEaseProvider : ILyricsProvider
             var lyricUrl = LyricEndpoint + $"?id={Uri.EscapeDataString(ids[index])}&lv=-1&kv=-1&tv=-1";
             var lyricJson = await GetAsync(lyricUrl, logKey, ct);
             if (lyricJson is null) return null;
+
+            if (!LooksLikeJson(lyricJson))
+            {
+                // Documented shape: HTTP 200 with an HTML "not found" page.
+                LyricsTrace.Note(Id, "no lyric (non-JSON response)");
+                return null;
+            }
 
             var lrc = ReadLyric(lyricJson);
             if (lrc is null)
@@ -135,20 +146,40 @@ public class NetEaseProvider : ILyricsProvider
     }
 
     /// <summary>
-    /// The LRC body from a lyric response, or null for the two documented
-    /// no-lyric shapes: <c>qfy: true</c> (instrumental) and an empty lrc string.
+    /// The LRC body from a lyric response, or null for every documented no-lyric
+    /// shape: a non-JSON body, <c>code != 200</c>, <c>nolyric</c>,
+    /// <c>uncollected</c>, <c>pureMusic</c>, or an empty <c>lrc.lyric</c>.
     /// </summary>
     internal static string? ReadLyric(string json)
     {
+        if (!LooksLikeJson(json)) return null;
+
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
 
-        if (root.TryGetProperty("qfy", out var qfy) && qfy.ValueKind == JsonValueKind.True)
+        if (root.TryGetProperty("code", out var code)
+            && code.ValueKind == JsonValueKind.Number
+            && code.GetInt32() != 200) return null;
+
+        if (Flag(root, "nolyric") || Flag(root, "uncollected") || Flag(root, "pureMusic"))
             return null;
 
         if (!root.TryGetProperty("lrc", out var lrc)) return null;
         var text = Str(lrc, "lyric");
         return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+
+    private static bool Flag(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
+    internal static bool LooksLikeJson(string body)
+    {
+        foreach (var c in body)
+        {
+            if (char.IsWhiteSpace(c)) continue;
+            return c == '{' || c == '[';
+        }
+        return false;
     }
 
     private async Task<string?> GetAsync(string url, string logKey, CancellationToken ct)

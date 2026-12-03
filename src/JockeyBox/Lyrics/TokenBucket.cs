@@ -68,6 +68,22 @@ public sealed class TokenBucket
         }
     }
 
+    /// <summary>
+    /// Take one token only when one is available now; never waits. A caller in
+    /// the provider chain uses this so an exhausted budget skips that provider
+    /// instead of stalling every provider behind it.
+    /// </summary>
+    public bool TryTake()
+    {
+        lock (_gate)
+        {
+            Refill();
+            if (_tokens < 1) return false;
+            _tokens -= 1;
+            return true;
+        }
+    }
+
     private void Refill()
     {
         var now = Stopwatch.GetTimestamp();

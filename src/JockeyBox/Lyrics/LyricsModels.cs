@@ -54,6 +54,13 @@ public class LyricsDocument
     public string SourceId { get; init; } = "";
 
     /// <summary>
+    /// When this document was fetched (UTC), or null for entries written before
+    /// the field existed. The cache uses it only as metadata; staleness by age is
+    /// not a policy here, so an old file still loads.
+    /// </summary>
+    public DateTimeOffset? FetchedAt { get; set; }
+
+    /// <summary>
     /// True when at least one line carries per-word timings. Computed, so it can
     /// never disagree with <see cref="Lines"/>; ignored by the lyrics cache.
     /// </summary>
