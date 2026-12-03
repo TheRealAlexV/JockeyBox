@@ -1190,6 +1190,13 @@ public sealed class MicDeviceSettings
     public bool Muted { get; set; }
     public bool Monitor { get; set; }
 
+    /// <summary>
+    /// Echo cancellation for this device. Off for every record that predates it:
+    /// a settings.json without the member deserialises to false, and a DJ mid-set
+    /// must not have their mic path changed by an upgrade.
+    /// </summary>
+    public bool AecEnabled { get; set; }
+
     // Additive on the schema, the same precedent as MixerEnabled: a settings.json that
     // already exists has no "Channel" and deserialises to -1, meaning the whole device.
     // -1 keeps every saved device on the strip it has today.

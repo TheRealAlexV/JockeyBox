@@ -278,6 +278,7 @@ public sealed class AudioEngine : IDisposable
         Fader = new FaderEnvelope();
         Mics = new MicMixer();
         Aec = new AecReference(Rate, Channels, BlockFrames);
+        Mics.AecReference = Aec;
 
         // Each deck is read once per block, dry of the program fader: deck volume and
         // duck are applied per frame at fan-out (RenderBlock step 4), next to the

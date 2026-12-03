@@ -365,6 +365,7 @@ public sealed class DualDeckTransport : IDisposable
             current[i].Volume = devices[i].Volume;
             current[i].Muted = devices[i].Muted;
             current[i].Monitor = devices[i].Monitor;
+            current[i].AecEnabled = devices[i].AecEnabled;
         }
 
         Engine.SoundboardFollowsMain = settings.SoundboardFollowsMain;
@@ -399,7 +400,8 @@ public sealed class DualDeckTransport : IDisposable
         {
             string state = strip.IsOpen ? $"{strip.MixRate} Hz" : "unavailable, skipped";
             Log.Info($"mic: {strip.DeviceName} {state} level {strip.Volume:0%} " +
-                     $"mute {(strip.Muted ? "on" : "off")} monitor {(strip.Monitor ? "on" : "off")}");
+                     $"mute {(strip.Muted ? "on" : "off")} monitor {(strip.Monitor ? "on" : "off")} " +
+                     $"aec {(strip.AecEnabled ? "on" : "off")}");
         }
     }
 
