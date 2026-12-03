@@ -296,6 +296,19 @@
                                              CenterBrush="{DynamicResource DeckAccent}"
                                              HoverBrush="{StaticResource TextBrush}"/>
                     </Grid>
+                    <!-- A rack stage that is switched off hands the slider Tag="off" (see
+                         RackFaderOff). Only the knob dims, through PART_Track, which holds
+                         the thumb: the groove Border is its sibling and keeps the same two
+                         greys a live fader has, so the control still reads as a fader at
+                         rest instead of a dot floating on the card. Dimming the sliders'
+                         own Opacity muted the track with it and left it 3 of 255 above the
+                         card, which is what this replaces. Every other slider in the app
+                         carries no Tag and is untouched. -->
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Tag" Value="off">
+                            <Setter TargetName="PART_Track" Property="Opacity" Value="0.4"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -915,11 +928,21 @@
 
     <!-- A stage that is switched off keeps its readouts: the value is the setting
          you left behind and stays the brightest text in its group. The faders carry
-         the state instead, at 40%, so a bypassed group's cyan knobs stop competing
-         with the live group's and the pill is no longer the only thing that says so. -->
-    <Style x:Key="RackFader" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}"/>
+         the state instead, so a bypassed group's cyan knobs stop competing with the
+         live group's and the pill is no longer the only thing that says so. Only the
+         knob is dimmed (the slider template reads the Tag); the groove keeps its
+         normal two greys, otherwise the track sits 3 of 255 above the card and the
+         knob looks like a dot with nothing to slide on. -->
+    <Style x:Key="RackFader" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}">
+        <!-- The fader follows the value box instead of floating: a DockPanel hands its
+             last child the leftover width and a fixed 56 px slider is then centred in
+             it, so the same row sat at a different x in a wide group than in a narrow
+             one, and a 6 px narrower value box moved it 3 px. Docked left, the slider
+             starts where the value ends, at the same x in every group. -->
+        <Setter Property="HorizontalAlignment" Value="Left"/>
+    </Style>
     <Style x:Key="RackFaderOff" TargetType="Slider" BasedOn="{StaticResource RackFader}">
-        <Setter Property="Opacity" Value="0.4"/>
+        <Setter Property="Tag" Value="off"/>
     </Style>
 
     <!-- The readout is the data; the label beside it is scaffolding, so the value

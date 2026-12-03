@@ -15,8 +15,11 @@
         <StackPanel>
                                     <!-- The strip's name, when it has one. A strip with no name
                                          used to leave "STRIP: " standing alone over the rack,
-                                         a header with nothing in it, so the label now only
-                                         exists while there is a name to print. -->
+                                         a header with nothing in it, so the label now draws
+                                         nothing in that case. Hidden rather than Collapsed on
+                                         purpose: the row is the card's top margin, and dropping
+                                         it too raised the card's border from 109 to 89, which
+                                         left the header buttons 7 px above it. -->
                                     <TextBlock Text="{Binding SelectedMicStrip.Name, StringFormat={}STRIP: {0}}"
                                                FontSize="9" FontWeight="Bold"
                                                Foreground="{StaticResource TextDimBrush}" Margin="0,0,0,8">
@@ -24,10 +27,10 @@
                                             <Style TargetType="TextBlock">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Setter Property="Visibility" Value="Hidden"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="{x:Null}">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Setter Property="Visibility" Value="Hidden"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -64,7 +67,8 @@
                          than the group gap, so a header never reads as another row.
                          Two elements end a group flush rather than in text: the LP row
                          carries its own 6 px underneath, the same clearance HP has above
-                         it, and the NOISE caption's 10 px is the paragraph's lead. -->
+                         it, and every group ends with its caption 10 px under its last
+                         row, so the notes share one rule (RackNote) whatever the group. -->
                     <ItemsControl ItemsSource="{Binding BandStrip}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -78,7 +82,7 @@
                                          delay, so its caption warns like the pitch group's. StripParameters
                                          declares the stage last, after the pitch shifter; the rack reads in
                                          signal order, and the view model's section follows the declaration. -->
-                                    <StackPanel Width="180" Margin="0,0,10,10">
+                                    <StackPanel Width="180" Margin="0,0,10,3">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -100,13 +104,13 @@
                                             <Slider Width="56" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
                                                     Value="{Binding NoiseSuppressionMix, Mode=TwoWay}" AutomationProperties.Name="Noise suppression mix"/>
                                         </DockPanel>
-                                        <!-- Inset to the row column and given room underneath, so the
-                                             note hangs off the NOISE rows instead of floating between
-                                             two groups: it sits closer to the mix row it explains than
-                                             to the EQ title below it. A standing note on the stage's
-                                             20 ms of latency, not a warning about the switch. -->
+                                        <!-- One rule for all four notes (RackNote): flush with
+                                             the parameter labels, 1 px under the last row and
+                                             10 px of clear space beneath, the same as the
+                                             other three, so the four read as one kind of
+                                             object. -->
                                         <TextBlock Style="{StaticResource RackNote}" TextWrapping="Wrap"
-                                                   Margin="30,1,0,10"
+                                                   Margin="0,1,0,10"
                                                    Text="Vocal lands about 20 ms late: the model holds two frames."/>
                                     </StackPanel>
 
