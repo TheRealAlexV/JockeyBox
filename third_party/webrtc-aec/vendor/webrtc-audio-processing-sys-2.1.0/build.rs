@@ -359,7 +359,7 @@ fn main() -> Result<()> {
     // COFF/PE: objcopy symbol renaming leaves `.drectve` export directives pointing at the
     // old names, so ld fails with "cannot export ...: symbol not found". Skip prefixing here;
     // a single copy of the library is linked, so name collisions cannot occur.
-    let renamed_symbols = if cfg!(target_os = "windows") {
+    let renamed_symbols = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         Vec::new()
     } else {
         webrtc::prefix_library_symbols(&lib_dirs, SYMBOL_PREFIX)?

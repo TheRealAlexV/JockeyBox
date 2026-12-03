@@ -5,21 +5,75 @@ the app; `src/` and the solution are untouched.
 
 ## Result
 
-- Build + load on Windows x64 from WSL: **works**, 1m54s clean build, 1.5 MB DLL.
+- Build + load on Windows x64 from WSL: **works**.
 - Single-talk ERLE: **21.53 dB at 60 ms** (flat 21.5 dB from 20 to 120 ms).
-- Double-talk ERLE at 60 ms: **9.10 dB** against a gate of ≤ 6 dB.
+- Lone talker, no far end: **-0.01 dB** (untouched).
+- Double-talk ERLE at 60 ms: **9.10 dB** with stock AEC3, **3.13 dB** with the
+  tuned config below. The stock behaviour attenuates the local talker by about
+  6 dB; tuned, it does not.
 
-The DSP cancels echo well but also attenuates the local talker by about 6 dB while
-the far end is active, which is what the double-talk ceiling was there to catch.
+## Tuning (config only)
+
+`jbaec_create_ex(sample_rate, frame_size, "key=value;...")` takes AEC3 overrides;
+`jbaec_create` is unchanged and keeps stock defaults. Unknown keys print a warning
+on stderr. The full key list is the `match` in `src/lib.rs`, which mirrors the
+fields of `webrtc::EchoCanceller3Config`, plus three general-APM keys:
+
+```
+general.high_pass_filter.enabled
+general.high_pass_filter.apply_in_full_band
+general.noise_suppression.level        (0 off, 1 low, 2 moderate, 3 high, 4 very high)
+```
+
+Notes on the requested knobs:
+
+- **Transparent mode does not exist** in this WebRTC version. `Suppressor::
+  transparent_mode` was removed upstream; transparency is now expressed by the
+  `normal_tuning` / `nearend_tuning` masking thresholds, which are exposed.
+- **Near-end detection** is `suppressor.dominant_nearend_detection`: the switch
+  that selects `nearend_tuning`. This is the knob that fixes double-talk.
+- **High-pass filter** is reachable (`general.high_pass_filter.*`) but Full AEC3
+  hard-codes `enforce_high_pass_filtering = true`, so disabling it changes
+  nothing (measured).
+- **Noise suppression** is reachable; it is off by default and turning it up
+  makes the double-talk case worse, not better.
+- **Transient suppression** has no knob in `EchoCanceller3Config`.
+- **Pre-echo estimation** is `delay.detect_pre_echo`; disabling it changes
+  nothing in these tests (measured).
+
+### Why the stock config ducks the talker
+
+With equal-level echo and talker, echo-to-nearend ratio is about 1. The dominant
+nearend detector only enters the transparent `nearend_tuning` when
+`echo < enr_threshold * nearend` with `enr_threshold = 0.25`, so at equal levels it
+never fires and `normal_tuning` (lf transparent 0.3, suppress 0.4) suppresses the
+mixture. Raising `enr_threshold` lets it fire; raising the `nearend_tuning` masks
+makes the nearend state fully transparent.
+
+### Recommended config
+
+```
+suppressor.dominant_nearend_detection.enr_threshold=4
+suppressor.dominant_nearend_detection.snr_threshold=10
+suppressor.nearend_tuning.mask_lf.enr_transparent=10
+suppressor.nearend_tuning.mask_lf.enr_suppress=10.1
+suppressor.nearend_tuning.mask_hf.enr_transparent=10
+suppressor.nearend_tuning.mask_hf.enr_suppress=10.1
+```
+
+Result: single-talk 21.53 dB, double-talk 3.13 dB, lone talker -0.01 dB. A more
+conservative variant (`grad3-lf4`, lf 4.0/4.2, hf 2.0/2.5) gives 4.15 dB and keeps
+about 1 dB of residual-echo suppression; see `../../scripts/aec-gate/results.txt`.
 
 ## What was built
 
 `jbaec.dll`: `tonarino/webrtc-audio-processing` 2.1.0 (bundled WebRTC APM with
 AEC3), compiled as a Rust `cdylib` for `x86_64-pc-windows-gnu`, with four exported
-C functions:
+C functions plus a config-taking create:
 
 ```c
 void* jbaec_create(int sample_rate, int frame_size);
+void* jbaec_create_ex(int sample_rate, int frame_size, const char* options);
 void  jbaec_set_far(void* h, const float* far);
 void  jbaec_process(void* h, float* near_inout);
 void  jbaec_destroy(void* h);
@@ -86,8 +140,16 @@ the signals, and prints the table. It has no reference to JockeyBox projects.
 
 Signals: 10 s of 300-3000 Hz noise with a 4 Hz syllabic envelope at -20 dBFS; echo
 = 0.5 x far delayed by 20/40/60/80/120 ms; -60 dBFS independent noise floor;
-double-talk adds an independent 3.2 Hz-envelope talker at echo level. 2 s discarded
-for convergence, ERLE measured over the remaining 8 s.
+double-talk adds an independent 3.2 Hz-envelope talker at echo level; the lone
+talker case has silence at the far end and reports output level change instead of
+ERLE. 2 s discarded for convergence.
+
+The harness runs every entry in its `Configs` table and prints one row per config:
+single-talk ERLE at 20/60/120 ms, double-talk at 60 ms, and the lone-talker level
+change in dB.
+
+Cold load measured 582 ms on the first run right after copying the DLL (cold file
+cache) and 2.4 to 7.7 ms on warm runs.
 
 ```sh
 # on Windows

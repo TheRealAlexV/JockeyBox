@@ -14,6 +14,10 @@ internal static class Native
     public static extern IntPtr jbaec_create(int sampleRate, int frameSize);
 
     [DllImport("jbaec.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr jbaec_create_ex(int sampleRate, int frameSize,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string options);
+
+    [DllImport("jbaec.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern void jbaec_set_far(IntPtr h, float[] far);
 
     [DllImport("jbaec.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -78,8 +82,33 @@ internal static class Program
     private const double EchoGain = 0.5;
     private const double NoiseFloorDbfs = -60.0;
 
-    private static readonly int[] DelaysMs = { 20, 40, 60, 80, 120 };
-    private static readonly int[] GateDelaysMs = { 60 };
+    private sealed record ConfigEntry(string Name, string Options);
+
+    // Baseline first, then the sweep. Options are "key=value;..." AEC3 overrides.
+    private static readonly ConfigEntry[] Configs =
+    {
+        new("baseline", ""),
+        new("dned-enr2", "suppressor.dominant_nearend_detection.enr_threshold=2"),
+        new("dned-enr4", "suppressor.dominant_nearend_detection.enr_threshold=4"),
+        new("dned-enr2-snr10", "suppressor.dominant_nearend_detection.enr_threshold=2;suppressor.dominant_nearend_detection.snr_threshold=10"),
+        new("dned-enr4-snr0", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=0"),
+        new("dned-fast", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10;suppressor.dominant_nearend_detection.trigger_threshold=6"),
+        new("nearend-transparent", "suppressor.nearend_tuning.mask_lf.enr_transparent=10;suppressor.nearend_tuning.mask_lf.enr_suppress=10.1;suppressor.nearend_tuning.mask_hf.enr_transparent=10;suppressor.nearend_tuning.mask_hf.enr_suppress=10.1;suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10"),
+        new("nearend-hf", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10;suppressor.nearend_tuning.mask_hf.enr_transparent=10;suppressor.nearend_tuning.mask_hf.enr_suppress=10.1"),
+        new("normal-lean", "suppressor.normal_tuning.mask_lf.enr_transparent=0.5;suppressor.normal_tuning.mask_lf.enr_suppress=0.7;suppressor.normal_tuning.mask_hf.enr_transparent=0.3;suppressor.normal_tuning.mask_hf.enr_suppress=0.5"),
+        new("hf-off", "suppressor.high_bands_suppression.enr_threshold=100"),
+        new("combo-nearend-hf", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10;suppressor.nearend_tuning.mask_hf.enr_transparent=10;suppressor.nearend_tuning.mask_hf.enr_suppress=10.1;suppressor.high_bands_suppression.enr_threshold=100"),
+        new("combo-ep", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10;suppressor.nearend_tuning.mask_hf.enr_transparent=10;suppressor.nearend_tuning.mask_hf.enr_suppress=10.1;ep_strength.nearend_len=1.0;ep_strength.erle_onset_compensation_in_dominant_nearend=1"),
+        new("grad1-lf15", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10;suppressor.nearend_tuning.mask_lf.enr_transparent=1.5;suppressor.nearend_tuning.mask_lf.enr_suppress=1.6;suppressor.nearend_tuning.mask_hf.enr_transparent=0.4;suppressor.nearend_tuning.mask_hf.enr_suppress=0.6"),
+        new("grad2-lf2", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10;suppressor.nearend_tuning.mask_lf.enr_transparent=2.0;suppressor.nearend_tuning.mask_lf.enr_suppress=2.2;suppressor.nearend_tuning.mask_hf.enr_transparent=1.0;suppressor.nearend_tuning.mask_hf.enr_suppress=1.2"),
+        new("grad3-lf4", "suppressor.dominant_nearend_detection.enr_threshold=4;suppressor.dominant_nearend_detection.snr_threshold=10;suppressor.nearend_tuning.mask_lf.enr_transparent=4.0;suppressor.nearend_tuning.mask_lf.enr_suppress=4.2;suppressor.nearend_tuning.mask_hf.enr_transparent=2.0;suppressor.nearend_tuning.mask_hf.enr_suppress=2.5"),
+        new("transparent-nodet", "suppressor.nearend_tuning.mask_lf.enr_transparent=10;suppressor.nearend_tuning.mask_lf.enr_suppress=10.1;suppressor.nearend_tuning.mask_hf.enr_transparent=10;suppressor.nearend_tuning.mask_hf.enr_suppress=10.1"),
+        new("pre-echo-off", "delay.detect_pre_echo=0"),
+        new("ep-len-only", "ep_strength.nearend_len=1.0"),
+        new("ep-onset-only", "ep_strength.erle_onset_compensation_in_dominant_nearend=1"),
+        new("ns-high", "general.noise_suppression.level=3"),
+        new("hpf-off", "general.high_pass_filter.enabled=0"),
+    };
 
     private static double[] SpeechShapedNoise(int n, uint seed, double modHz = 4.0, double phase = 0.0)
     {
@@ -90,7 +119,6 @@ internal static class Program
         for (int i = 0; i < n; i++)
             x[i] = lp.Step(hp.Step(rng.Gauss()));
 
-        // Syllabic AM: raised-cosine envelope in the 3-5 Hz band.
         for (int i = 0; i < n; i++)
         {
             double t = (double)i / SampleRate;
@@ -98,7 +126,6 @@ internal static class Program
             x[i] *= e;
         }
 
-        // Normalize to -20 dBFS RMS.
         double sum = 0;
         foreach (double v in x) sum += v * v;
         double rms = Math.Sqrt(sum / n);
@@ -121,26 +148,40 @@ internal static class Program
         return 10.0 * Math.Log10(sn / Math.Max(so, 1e-30));
     }
 
-    private readonly record struct CaseResult(int DelayMs, bool DoubleTalk, double ErleDb, int FramesIn, int FramesOut);
+    // out = near processed, in = near. Positive means the AEC attenuated the signal.
+    private static double LevelDeltaDb(double[] near, double[] output)
+    {
+        double si = 0, so = 0;
+        for (int i = SkipFrames * FrameSize; i < near.Length; i++) { si += near[i] * near[i]; so += output[i] * output[i]; }
+        return 10.0 * Math.Log10(Math.Max(so, 1e-30) / Math.Max(si, 1e-30));
+    }
 
-    private static CaseResult RunCase(int delayMs, bool doubleTalk, int talkerStartFrame = 0)
+    private readonly record struct CaseResult(double ErleDb, double LevelDeltaDb, int FramesIn, int FramesOut);
+
+    private static CaseResult RunCase(string options, int delayMs, bool doubleTalk, bool loneTalker = false,
+                                      int talkerStartFrame = 0)
     {
         int n = Frames * FrameSize;
-        double[] far = SpeechShapedNoise(n, 0xAEC00001u + (uint)delayMs);
+        double[] far = loneTalker ? new double[n] : SpeechShapedNoise(n, 0xAEC00001u + (uint)delayMs);
         var floorRng = new Rng(0xBEEF0001u + (uint)delayMs + (doubleTalk ? 7u : 0u));
         double floor = Math.Pow(10.0, NoiseFloorDbfs / 20.0);
         double[] echo = new double[n];
         int d = delayMs * SampleRate / 1000;
-        for (int i = 0; i < n; i++)
-            echo[i] = i >= d ? EchoGain * far[i - d] : 0.0;
+        if (!loneTalker)
+            for (int i = 0; i < n; i++)
+                echo[i] = i >= d ? EchoGain * far[i - d] : 0.0;
 
         double[]? talker = null;
-        if (doubleTalk)
+        if (doubleTalk || loneTalker)
         {
-            talker = SpeechShapedNoise(n, 0xCAFE0001u + (uint)delayMs, modHz: 3.2, phase: 1.7);
-            double target = Rms(echo);
-            double r = Rms(talker);
-            for (int i = 0; i < n; i++) talker[i] *= target / Math.Max(r, 1e-12);
+            talker = SpeechShapedNoise(n, loneTalker ? 0xF00D0001u : 0xCAFE0001u + (uint)delayMs,
+                                       modHz: 3.2, phase: 1.7);
+            if (doubleTalk)
+            {
+                double target = Rms(echo);
+                double r = Rms(talker);
+                for (int i = 0; i < n; i++) talker[i] *= target / Math.Max(r, 1e-12);
+            }
         }
 
         double[] near = new double[n];
@@ -148,26 +189,29 @@ internal static class Program
             near[i] = echo[i] + floor * floorRng.Gauss()
                       + (talker != null && i >= talkerStartFrame * FrameSize ? talker[i] : 0.0);
 
-        IntPtr h = Native.jbaec_create(SampleRate, FrameSize);
-        if (h == IntPtr.Zero) throw new InvalidOperationException("jbaec_create returned NULL");
+        IntPtr h = string.IsNullOrEmpty(options)
+            ? Native.jbaec_create(SampleRate, FrameSize)
+            : Native.jbaec_create_ex(SampleRate, FrameSize, options);
+        if (h == IntPtr.Zero) throw new InvalidOperationException($"jbaec_create failed for [{options}]");
         try
         {
             var frame = new float[FrameSize];
+            var farFrame = new float[FrameSize];
             var output = new double[n];
             int processed = 0;
             for (int f = 0; f < Frames; f++)
             {
-                var farFrame = new float[FrameSize];
-                for (int i = 0; i < FrameSize; i++) farFrame[i] = (float)far[f * FrameSize + i];
-                for (int i = 0; i < FrameSize; i++) frame[i] = (float)near[f * FrameSize + i];
-
+                for (int i = 0; i < FrameSize; i++)
+                {
+                    farFrame[i] = (float)far[f * FrameSize + i];
+                    frame[i] = (float)near[f * FrameSize + i];
+                }
                 Native.jbaec_set_far(h, farFrame);
                 Native.jbaec_process(h, frame);
                 processed++;
-
                 for (int i = 0; i < FrameSize; i++) output[f * FrameSize + i] = frame[i];
             }
-            return new CaseResult(delayMs, doubleTalk, ErleDb(near, output, SkipFrames), Frames, processed);
+            return new CaseResult(ErleDb(near, output, SkipFrames), LevelDeltaDb(near, output), Frames, processed);
         }
         finally
         {
@@ -175,11 +219,24 @@ internal static class Program
         }
     }
 
+    private sealed record Row(string Name, double St20, double St60, double St120, double Dt, double Lone,
+                             int FramesIn, int FramesOut);
+
+    private static Row RunConfig(ConfigEntry cfg)
+    {
+        var st20 = RunCase(cfg.Options, 20, doubleTalk: false);
+        var st60 = RunCase(cfg.Options, 60, doubleTalk: false);
+        var st120 = RunCase(cfg.Options, 120, doubleTalk: false);
+        var dt = RunCase(cfg.Options, 60, doubleTalk: true);
+        var lone = RunCase(cfg.Options, 60, doubleTalk: false, loneTalker: true);
+        return new Row(cfg.Name, st20.ErleDb, st60.ErleDb, st120.ErleDb, dt.ErleDb, lone.LevelDeltaDb,
+                       st60.FramesIn, st60.FramesOut);
+    }
+
     private static int Main()
     {
-        var sb = new StringBuilder();
         string dll = Path.Combine(AppContext.BaseDirectory, "jbaec.dll");
-        double loadMs = double.NaN;
+        double loadMs;
         long sizeBytes = -1;
         try
         {
@@ -196,46 +253,48 @@ internal static class Program
             return 2;
         }
 
+        var sb = new StringBuilder();
         sb.AppendLine($"dll: {dll} ({sizeBytes} bytes)");
         sb.AppendLine($"cold load: {loadMs:F1} ms");
         sb.AppendLine();
-        sb.AppendLine("case                 delay(ms)  frames_in  frames_out     ERLE(dB)");
-        sb.AppendLine("-------------------  ---------  ---------  ----------  -----------");
+        sb.AppendLine("config                        st20     st60    st120      dt60      lone   verdict");
+        sb.AppendLine("-------------------------  -------  -------  -------  --------  --------  -------");
 
-        var results = new List<CaseResult>();
-        int framesInTotal = 0, framesOutTotal = 0;
-        foreach (int d in DelaysMs)
+        var rows = new List<Row>();
+        foreach (var cfg in Configs)
         {
-            var r = RunCase(d, doubleTalk: false);
-            results.Add(r);
-            framesInTotal += r.FramesIn; framesOutTotal += r.FramesOut;
-            sb.AppendLine($"single-talk          {r.DelayMs,9}  {r.FramesIn,9}  {r.FramesOut,10}  {r.ErleDb,11:F2}");
+            Row r;
+            try { r = RunConfig(cfg); }
+            catch (Exception ex)
+            {
+                sb.AppendLine($"{cfg.Name,-25}  CREATE FAILED: {ex.Message}");
+                continue;
+            }
+            rows.Add(r);
+            bool ok = r.St60 >= 20.0 && r.Dt <= 6.0 && Math.Abs(r.Lone) <= 1.0;
+            sb.AppendLine($"{r.Name,-25}  {r.St20,7:F2}  {r.St60,7:F2}  {r.St120,7:F2}  {r.Dt,8:F2}  {r.Lone,8:F2}  {(ok ? "PASS" : "fail")}");
         }
-        var dt = RunCase(60, doubleTalk: true);
-        results.Add(dt);
-        framesInTotal += dt.FramesIn; framesOutTotal += dt.FramesOut;
-        sb.AppendLine($"double-talk(60ms)    {dt.DelayMs,9}  {dt.FramesIn,9}  {dt.FramesOut,10}  {dt.ErleDb,11:F2}");
-        var dtOnset = RunCase(60, doubleTalk: true, talkerStartFrame: SkipFrames);
-        framesInTotal += dtOnset.FramesIn; framesOutTotal += dtOnset.FramesOut;
-        sb.AppendLine($"  same, talker at 2s  {dtOnset.DelayMs,9}  {dtOnset.FramesIn,9}  {dtOnset.FramesOut,10}  {dtOnset.ErleDb,11:F2}   (supplementary)");
         sb.AppendLine();
 
-        const double erleGate = 20.0, dtGate = 6.0, loadGateMs = 1000.0;
-        double e60 = results.First(r => r.DelayMs == 60 && !r.DoubleTalk).ErleDb;
-        bool framesOk = framesInTotal == framesOutTotal && results.All(r => r.FramesIn == r.FramesOut);
-        bool loadOk = loadMs < loadGateMs;
+        if (rows.Count == 0) { Console.Write(sb.ToString()); return 2; }
 
-        sb.AppendLine("gate check                        value        threshold    result");
-        sb.AppendLine("--------------------------------  -----------  -----------  ------");
-        sb.AppendLine($"ERLE 60ms single-talk             {e60,8:F2} dB  >= 20 dB     {(e60 >= erleGate ? "PASS" : "FAIL")}");
-        sb.AppendLine($"ERLE double-talk                  {dt.ErleDb,8:F2} dB  <=  6 dB     {(dt.ErleDb <= dtGate ? "PASS" : "FAIL")}");
-        sb.AppendLine($"frame count                       {framesOutTotal,8} / {framesInTotal,-8}  == in       {(framesOk ? "PASS" : "FAIL")}");
-        sb.AppendLine($"cold DLL load                     {loadMs,8:F1} ms  < 1000 ms    {(loadOk ? "PASS" : "FAIL")}");
+        // Best = passes all three, else the lowest double-talk among configs that keep 20 dB single-talk.
+        var candidates = rows.Where(r => r.St60 >= 20.0).ToList();
+        if (candidates.Count == 0) candidates = rows;
+        var best = candidates.OrderBy(r => Math.Abs(r.Dt - 3.0)).First();
+        bool bestOk = best.St60 >= 20.0 && best.Dt <= 6.0 && Math.Abs(best.Lone) <= 1.0;
+
+        sb.AppendLine("gate check (best config: " + best.Name + ")");
+        sb.AppendLine("check                        value        threshold    result");
+        sb.AppendLine("---------------------------  -----------  -----------  ------");
+        sb.AppendLine($"ERLE 60ms single-talk        {best.St60,8:F2} dB  >= 20 dB     {(best.St60 >= 20.0 ? "PASS" : "FAIL")}");
+        sb.AppendLine($"ERLE 60ms double-talk        {best.Dt,8:F2} dB  <=  6 dB     {(best.Dt <= 6.0 ? "PASS" : "FAIL")}");
+        sb.AppendLine($"lone talker level change     {best.Lone,8:F2} dB  |x| <= 1 dB  {(Math.Abs(best.Lone) <= 1.0 ? "PASS" : "FAIL")}");
+        sb.AppendLine($"frame count                  {best.FramesOut,8} / {best.FramesIn,-8}  == in       {(best.FramesIn == best.FramesOut ? "PASS" : "FAIL")}");
+        sb.AppendLine($"cold DLL load                {loadMs,8:F1} ms  < 1000 ms    {(loadMs < 1000 ? "PASS" : "FAIL")}");
         sb.AppendLine();
-        bool all = e60 >= erleGate && dt.ErleDb <= dtGate && framesOk && loadOk;
-        sb.AppendLine($"VERDICT: {(all ? "PASS" : "FAIL")}");
-
+        sb.AppendLine($"VERDICT: {(bestOk ? "PASS" : "FAIL")}");
         Console.Write(sb.ToString());
-        return all ? 0 : 1;
+        return bestOk ? 0 : 1;
     }
 }

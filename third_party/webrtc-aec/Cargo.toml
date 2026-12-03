@@ -9,8 +9,9 @@ name = "jbaec"
 crate-type = ["cdylib"]
 
 [features]
-default = ["bundled"]
+default = ["bundled", "experimental-aec3-config"]
 bundled = ["webrtc-audio-processing/bundled"]
+experimental-aec3-config = ["webrtc-audio-processing/experimental-aec3-config"]
 
 [dependencies]
 webrtc-audio-processing = "2"
