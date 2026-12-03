@@ -564,23 +564,28 @@ public sealed class MicMixer : IDisposable
     /// not apply (compare-and-set mismatch, unknown field, or no such strip).</param>
     /// <param name="onApplied">Optional, called on the render thread with the record actually
     /// applied, for persistence and reporting.</param>
+    /// <param name="onComplete">Optional, called once on the render thread after the whole
+    /// batch, with the record in force and the writes that did not apply. This is the callback
+    /// a multi-field accept uses, because it observes both halves of the outcome.</param>
     public void ApplyGuarded(
         string deviceId,
         IReadOnlyList<FieldWrite> writes,
         Action<IReadOnlyList<FieldWrite>>? onSkipped = null,
-        Action<StripParameters>? onApplied = null)
+        Action<StripParameters>? onApplied = null,
+        Action<StripParameters, IReadOnlyList<FieldWrite>>? onComplete = null)
     {
         if (writes == null || writes.Count == 0) return;
 
         string id = deviceId ?? "";
-        Commands.Post(() => ApplyGuardedCore(id, writes, onSkipped, onApplied));
+        Commands.Post(() => ApplyGuardedCore(id, writes, onSkipped, onApplied, onComplete));
     }
 
     private void ApplyGuardedCore(
         string deviceId,
         IReadOnlyList<FieldWrite> writes,
         Action<IReadOnlyList<FieldWrite>>? onSkipped,
-        Action<StripParameters>? onApplied)
+        Action<StripParameters>? onApplied,
+        Action<StripParameters, IReadOnlyList<FieldWrite>>? onComplete)
     {
         MicStrip[] strips = _strips;
         MicStrip? strip = null;
@@ -596,6 +601,7 @@ public sealed class MicMixer : IDisposable
         if (strip == null)
         {
             onSkipped?.Invoke(writes);
+            onComplete?.Invoke(default, writes);
             return;
         }
 
@@ -619,12 +625,14 @@ public sealed class MicMixer : IDisposable
             next = def.Set(next, write.Value);
         }
 
+        StripParameters applied = current;
         if (next != current)
         {
             // Clamp the whole record so a field written out of range still lands in range;
             // Clamp() does not touch the fields this batch did not name.
             StripParameters clamped = next.Clamp();
             strip.ApplyStripParameters(clamped);
+            applied = clamped;
 
             lock (_gate)
             {
@@ -637,6 +645,7 @@ public sealed class MicMixer : IDisposable
         }
 
         if (skipped != null) onSkipped?.Invoke(skipped);
+        onComplete?.Invoke(applied, (IReadOnlyList<FieldWrite>?)skipped ?? Array.Empty<FieldWrite>());
     }
 
     /// <summary>

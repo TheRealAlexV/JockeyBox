@@ -120,6 +120,18 @@ public class StripAnalysisTests
                         $"torn speech fields: known {snapshot.SpeechKnown}, fraction {snapshot.SpeechFraction}");
                     return;
                 }
+
+                // The new percentiles obey the same contract: a known value is a number, an
+                // unknown one is NaN. A mix of the two would mean the publication tore.
+                if (snapshot.MomentaryP95Known == double.IsNaN(snapshot.MomentaryP95Lufs) ||
+                    snapshot.SibilanceP95Known == double.IsNaN(snapshot.SibilanceP95Dbfs))
+                {
+                    failure = new InvalidOperationException(
+                        $"torn percentile fields: momentary known {snapshot.MomentaryP95Known} " +
+                        $"value {snapshot.MomentaryP95Lufs}, sibilance known {snapshot.SibilanceP95Known} " +
+                        $"value {snapshot.SibilanceP95Dbfs}");
+                    return;
+                }
             }
         });
 
@@ -187,6 +199,41 @@ public class StripAnalysisTests
         Assert.True(double.IsNaN(snapshot.SibilanceRatioDb));
         Assert.False(snapshot.StageStateKnown);
         Assert.True(double.IsNaN(snapshot.CompressorGainReductionMeanDb));
+        Assert.False(snapshot.MomentaryP95Known);
+        Assert.True(double.IsNaN(snapshot.MomentaryP95Lufs));
+        Assert.False(snapshot.SibilanceP95Known);
+        Assert.True(double.IsNaN(snapshot.SibilanceP95Dbfs));
+    }
+
+    [Fact]
+    public void Momentary_p95_matches_a_steady_known_level()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        var tone = TestSignals.Sine(SampleRate * 7, 1000, SampleRate, Math.Pow(10.0, -23.0 / 20.0));
+        Feed(analysis, Stereo(WithSilencePreRoll(tone)), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.MomentaryP95Known, "p95 not known after 7 s of speech");
+        Assert.True(Math.Abs(snapshot.MomentaryP95Lufs - -23.0) <= 0.3,
+            $"momentary p95 read {snapshot.MomentaryP95Lufs:F2} LUFS");
+    }
+
+    [Fact]
+    public void Momentary_p95_stays_unknown_before_six_seconds_of_speech()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        var shortTone = TestSignals.Sine((int)(SampleRate * 5.9), 1000, SampleRate, 0.1);
+        Feed(analysis, Stereo(WithSilencePreRoll(shortTone)), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.False(snapshot.MomentaryP95Known, "5.9 s of speech must not report a 6 s p95");
+        Assert.True(double.IsNaN(snapshot.MomentaryP95Lufs));
+
+        var full = new StripAnalysis(SampleRate, Channels);
+        var longer = TestSignals.Sine((int)(SampleRate * 6.1), 1000, SampleRate, 0.1);
+        Feed(full, Stereo(WithSilencePreRoll(longer)), BlockFrames);
+        Assert.True(full.TryRead(out AnalysisSnapshot complete));
+        Assert.True(complete.MomentaryP95Known, "6.1 s of speech must report a p95");
     }
 
     [Fact]
@@ -221,6 +268,51 @@ public class StripAnalysisTests
             $"sibilance ratio read {snapshot.SibilanceRatioDb:F1} dB");
         Assert.True(Math.Abs(snapshot.SibilanceExcessDb) <= 1.0,
             $"a steady hiss should have no excess, read {snapshot.SibilanceExcessDb:F1} dB");
+    }
+
+    [Fact]
+    public void Sibilance_p95_level_matches_a_known_hiss_band_tone()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        var low = TestSignals.Sine(SampleRate * 7, 300, SampleRate, 0.05);
+        var high = TestSignals.Sine(SampleRate * 7, 6000, SampleRate, 0.1);
+        var mixed = new float[low.Length];
+        for (int i = 0; i < mixed.Length; i++) mixed[i] = low[i] + high[i];
+
+        Feed(analysis, Stereo(WithSilencePreRoll(mixed)), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.True(snapshot.SibilanceP95Known, "p95 sibilance level not known after 7 s");
+        Assert.True(Math.Abs(snapshot.SibilanceP95Dbfs - -23.0) <= 1.0,
+            $"p95 sibilance level read {snapshot.SibilanceP95Dbfs:F1} dBFS");
+    }
+
+    [Fact]
+    public void Sibilance_p95_level_stays_unknown_before_six_seconds_of_speech()
+    {
+        var analysis = new StripAnalysis(SampleRate, Channels);
+        var low = TestSignals.Sine((int)(SampleRate * 5.9), 300, SampleRate, 0.05);
+        var high = TestSignals.Sine((int)(SampleRate * 5.9), 6000, SampleRate, 0.1);
+        var mixed = new float[low.Length];
+        for (int i = 0; i < mixed.Length; i++) mixed[i] = low[i] + high[i];
+
+        Feed(analysis, Stereo(WithSilencePreRoll(mixed)), BlockFrames);
+
+        Assert.True(analysis.TryRead(out AnalysisSnapshot snapshot));
+        Assert.False(snapshot.SibilanceP95Known);
+        Assert.True(double.IsNaN(snapshot.SibilanceP95Dbfs));
+    }
+
+    /// <summary>
+    /// Six seconds of silence first gives the noise floor a true quiet reference, so the
+    /// following tone is labelled speech for its whole length instead of being absorbed into
+    /// the floor estimate.
+    /// </summary>
+    private static float[] WithSilencePreRoll(float[] signal)
+    {
+        var combined = new float[SampleRate * 6 + signal.Length];
+        signal.CopyTo(combined, SampleRate * 6);
+        return combined;
     }
 
     [Fact]

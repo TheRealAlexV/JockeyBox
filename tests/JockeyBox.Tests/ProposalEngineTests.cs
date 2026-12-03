@@ -47,7 +47,7 @@ public sealed class ProposalEngineTests
 
         Assert.Equal(AcceptStatus.Applied, result.Status);
         StripParameters after = Live(mixer);
-        Assert.Equal(proposal.Proposed, after.InputGainDb);
+        Assert.Equal(Single(proposal).Proposed, after.InputGainDb);
         Assert.Equal(before.Eq, after.Eq);
         Assert.Equal(before.Gate, after.Gate);
         Assert.Equal(before.Compressor, after.Compressor);
@@ -86,7 +86,7 @@ public sealed class ProposalEngineTests
         var (mixer, engine, _) = New();
         engine.Tick(Device, Snap(shortTerm: -28));
         MixProposal proposal = engine.LiveProposals(Device).Single();
-        Assert.Equal(0, proposal.Current);
+        Assert.Equal(0, Single(proposal).Current);
 
         // The operator moves the same field after the proposal was shown.
         mixer.ApplyGuarded(Device, new[] { new FieldWrite("in.gain", null, 3) }, null, null);
@@ -98,8 +98,10 @@ public sealed class ProposalEngineTests
         AcceptResult result = await task;
 
         Assert.Equal(AcceptStatus.Skipped, result.Status);
+        Assert.Equal("in.gain", Assert.Single(result.Skipped).Param);
+        Assert.Empty(result.Applied);
         Assert.Equal(3, Live(mixer).InputGainDb);
-        Assert.NotEqual(proposal.Proposed, Live(mixer).InputGainDb);
+        Assert.NotEqual(Single(proposal).Proposed, Live(mixer).InputGainDb);
         mixer.Dispose();
     }
 
@@ -108,9 +110,10 @@ public sealed class ProposalEngineTests
     {
         var (mixer, engine, _) = New();
         engine.Tick(Device, Snap(shortTerm: -16, spectralKnown: true, band250: 6, band500: 0, band1k: 0, band2k: 0));
-        MixProposal proposal = engine.LiveProposals(Device).Single(p => p.Param == "eq.band3");
-        Assert.Equal(0, proposal.Current);
-        Assert.Equal(-3, proposal.Proposed);
+        MixProposal proposal = engine.LiveProposals(Device).Single(p => p.Changes.Any(c => c.Param == "eq.band3"));
+        FieldChange band250 = proposal.Changes.Single(c => c.Param == "eq.band3");
+        Assert.Equal(0, band250.Current);
+        Assert.Equal(-3, band250.Proposed);
 
         // The operator moves the same band after the proposal was shown.
         mixer.ApplyGuarded(Device, new[] { new FieldWrite("eq.band3", null, 1.5) }, null, null);
@@ -122,6 +125,7 @@ public sealed class ProposalEngineTests
         AcceptResult result = await task;
 
         Assert.Equal(AcceptStatus.Skipped, result.Status);
+        Assert.Equal("eq.band3", Assert.Single(result.Skipped).Param);
         Assert.Equal(1.5, Live(mixer).Eq.Gain250Db);
         mixer.Dispose();
     }
@@ -147,7 +151,7 @@ public sealed class ProposalEngineTests
         AcceptResult[] results = await both;
         Assert.Contains(results, r => r.Status == AcceptStatus.NotLive);
         Assert.Single(results, r => r.Status != AcceptStatus.NotLive);
-        Assert.Equal(proposal.Proposed, Live(mixer).InputGainDb);
+        Assert.Equal(Single(proposal).Proposed, Live(mixer).InputGainDb);
         mixer.Dispose();
     }
 
@@ -195,13 +199,13 @@ public sealed class ProposalEngineTests
     {
         var (mixer, engine, clock) = New();
         engine.Tick(Device, Snap(shortTerm: -28));
-        Assert.Equal(12, engine.LiveProposals(Device).Single().Proposed);
+        Assert.Equal(12, Single(engine.LiveProposals(Device).Single()).Proposed);
 
         clock.Now += ProposalEngine.ReProposeCooldownMs - 1;
         engine.Tick(Device, Snap(shortTerm: -20));
 
         MixProposal still = engine.LiveProposals(Device).Single();
-        Assert.Equal(12, still.Proposed);
+        Assert.Equal(12, Single(still).Proposed);
         mixer.Dispose();
     }
 
@@ -210,13 +214,13 @@ public sealed class ProposalEngineTests
     {
         var (mixer, engine, clock) = New();
         engine.Tick(Device, Snap(shortTerm: -28));
-        Assert.Equal(12, engine.LiveProposals(Device).Single().Proposed);
+        Assert.Equal(12, Single(engine.LiveProposals(Device).Single()).Proposed);
 
         clock.Now += ProposalEngine.ReProposeCooldownMs + 1;
         engine.Tick(Device, Snap(shortTerm: -20));
 
         MixProposal only = engine.LiveProposals(Device).Single();
-        Assert.Equal(4, only.Proposed);
+        Assert.Equal(4, Single(only).Proposed);
         mixer.Dispose();
     }
 
@@ -228,8 +232,8 @@ public sealed class ProposalEngineTests
 
         MixProposal[] live = engine.LiveProposals(Device).ToArray();
         Assert.Equal(2, live.Length);
-        Assert.Contains(live, p => p.Param == "gate.threshold");
-        Assert.Contains(live, p => p.Param == "in.gain");
+        Assert.Contains(live, p => p.Changes.Any(c => c.Param == "gate.threshold"));
+        Assert.Contains(live, p => p.Changes.Any(c => c.Param == "in.gain"));
         mixer.Dispose();
     }
 
@@ -243,6 +247,78 @@ public sealed class ProposalEngineTests
         Assert.Empty(engine.LiveProposals(Device));
         mixer.Dispose();
     }
+
+    [Fact]
+    public async Task Accept_applies_every_field_of_a_multi_field_proposal()
+    {
+        var (mixer, engine, _) = New();
+        engine.Tick(Device, Snap(spectralKnown: true, band250: 8, band500: 8, band1k: 0, band2k: 0));
+        MixProposal proposal = engine.LiveProposals(Device)
+            .Single(p => p.Kind == ProposalKind.EqTilt);
+        Assert.Equal(2, proposal.Changes.Count);
+
+        Task<AcceptResult> task = engine.Accept(proposal.Id);
+        mixer.Commands.Drain();
+        AcceptResult result = await task;
+
+        Assert.Equal(AcceptStatus.Applied, result.Status);
+        Assert.Equal(2, result.Applied.Count);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(-3, Live(mixer).Eq.Gain250Db);
+        Assert.Equal(-3, Live(mixer).Eq.Gain500Db);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public async Task Accept_keeps_one_moved_field_and_applies_the_rest()
+    {
+        var (mixer, engine, _) = New();
+        engine.Tick(Device, Snap(spectralKnown: true, band250: 8, band500: 8, band1k: 0, band2k: 0));
+        MixProposal proposal = engine.LiveProposals(Device)
+            .Single(p => p.Kind == ProposalKind.EqTilt);
+        Assert.Equal(2, proposal.Changes.Count);
+
+        // The operator moves only the 250 Hz band after the card was shown.
+        mixer.ApplyGuarded(Device, new[] { new FieldWrite("eq.band3", null, 1.5) }, null, null);
+        mixer.Commands.Drain();
+
+        Task<AcceptResult> task = engine.Accept(proposal.Id);
+        mixer.Commands.Drain();
+        AcceptResult result = await task;
+
+        Assert.Equal(AcceptStatus.Partial, result.Status);
+        Assert.Equal("eq.band3", Assert.Single(result.Skipped).Param);
+        Assert.Equal("eq.band4", Assert.Single(result.Applied).Param);
+        Assert.Equal(1.5, Live(mixer).Eq.Gain250Db);
+        Assert.Equal(-3, Live(mixer).Eq.Gain500Db);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public async Task Accept_of_an_off_compressor_proposal_turns_it_on_with_the_rest_of_the_set()
+    {
+        var (mixer, engine, _) = New();
+        engine.Tick(Device, Snap(
+            shortTerm: -24, crest: 17, momentaryP95: -20, momentaryP95Known: true));
+        MixProposal proposal = engine.LiveProposals(Device)
+            .Single(p => p.Kind == ProposalKind.Compressor);
+        Assert.Contains(proposal.Changes, c => c.Param == "comp.on" && c.Proposed == 1);
+        Assert.Contains("compressor is off", proposal.Reason);
+        Assert.Contains("Enable it", proposal.Reason);
+
+        Task<AcceptResult> task = engine.Accept(proposal.Id);
+        mixer.Commands.Drain();
+        AcceptResult result = await task;
+
+        Assert.Equal(AcceptStatus.Applied, result.Status);
+        Assert.True(Live(mixer).Compressor.Enabled);
+        Assert.Equal(-26, Live(mixer).Compressor.ThresholdDb);
+        Assert.Equal(3, Live(mixer).Compressor.Ratio);
+        mixer.Dispose();
+    }
+
+    private static FieldChange Single(MixProposal proposal) =>
+        Assert.Single(proposal.Changes);
 
     private static (MicMixer Mixer, ProposalEngine Engine, ManualClock Clock) New(
         bool gateOn = false, double gateDb = -40)
@@ -281,7 +357,10 @@ public sealed class ProposalEngineTests
         double band1k = 0,
         double band2k = 0,
         double band4k = 0,
-        double band8k = 0) =>
+        double band8k = 0,
+        double crest = 10,
+        double momentaryP95 = -20,
+        bool momentaryP95Known = false) =>
         new(
             version: 1,
             timestampMs: 10_000,
@@ -294,7 +373,7 @@ public sealed class ProposalEngineTests
             samplePeakDbfs: -6,
             noiseFloorDbfs: noiseFloor,
             noiseFloorKnown: noiseKnown,
-            crestFactorDb: 10,
+            crestFactorDb: crest,
             band250HzDb: band250,
             band500HzDb: band500,
             band1kHzDb: band1k,
@@ -306,7 +385,9 @@ public sealed class ProposalEngineTests
             speechKnown: true,
             compressorGainReductionMeanDb: 0,
             gateOpenRatio: 1.0,
-            stageStateKnown: true);
+            stageStateKnown: true,
+            momentaryP95Lufs: momentaryP95,
+            momentaryP95Known: momentaryP95Known);
 
     private sealed class ManualClock
     {

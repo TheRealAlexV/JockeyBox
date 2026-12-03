@@ -11,22 +11,39 @@ namespace JockeyBox.Audio.Coach;
 /// <summary>Outcome of accepting a proposal.</summary>
 public enum AcceptStatus
 {
-    /// <summary>The guarded write landed on the strip.</summary>
+    /// <summary>Every field the proposal named landed on the strip.</summary>
     Applied,
 
-    /// <summary>The field no longer held the proposed <see cref="MixProposal.Current"/>, so the write was skipped.</summary>
+    /// <summary>At least one field landed and at least one was skipped.</summary>
+    Partial,
+
+    /// <summary>No field the proposal named still held its proposed <see cref="FieldChange.Current"/>, so nothing landed.</summary>
     Skipped,
 
     /// <summary>No live proposal with that id (already accepted, dismissed or expired).</summary>
     NotLive,
 }
 
-/// <summary>The result of <see cref="ProposalEngine.Accept"/>.</summary>
-public readonly record struct AcceptResult(string ProposalId, AcceptStatus Status, StripParameters Parameters);
+/// <summary>
+/// The result of <see cref="ProposalEngine.Accept"/>. <see cref="Skipped"/> names exactly the
+/// fields the operator moved between proposal and click; <see cref="Applied"/> names the rest.
+/// Both are empty for <see cref="AcceptStatus.NotLive"/>.
+/// </summary>
+public readonly record struct AcceptResult(
+    string ProposalId,
+    AcceptStatus Status,
+    StripParameters Parameters,
+    IReadOnlyList<FieldChange> Applied,
+    IReadOnlyList<FieldChange> Skipped)
+{
+    public static AcceptResult NotLive(string proposalId) => new(
+        proposalId, AcceptStatus.NotLive, default,
+        Array.Empty<FieldChange>(), Array.Empty<FieldChange>());
+}
 
 /// <summary>
-/// Turns an <see cref="AnalysisSnapshot"/> into at most one reversible proposal per catalogue
-/// parameter, and applies a proposal only when the operator explicitly accepts it.
+/// Turns an <see cref="AnalysisSnapshot"/> into at most one reversible proposal per proposal
+/// kind, and applies a proposal only when the operator explicitly accepts it.
 /// <para>
 /// <b>Never auto-applies.</b> <see cref="Tick"/> is the only path that creates proposals and it
 /// never calls a writer. The only write in this class is inside <see cref="Accept"/>, which is
@@ -34,11 +51,12 @@ public readonly record struct AcceptResult(string ProposalId, AcceptStatus Statu
 /// applies anything.
 /// </para>
 /// <para>
-/// <b>Guarded write.</b> <see cref="Accept"/> sends one <see cref="FieldWrite"/> with
-/// <c>Expected = Current</c> through <see cref="MicMixer.ApplyGuarded"/>. The mixer re-reads the
-/// live record at apply time and skips the write if the operator moved that field in between, so
-/// the click can never clobber a manual change. A skip is reported as
-/// <see cref="AcceptStatus.Skipped"/>.
+/// <b>Guarded batch write.</b> <see cref="Accept"/> sends every <see cref="FieldChange"/> as a
+/// <see cref="FieldWrite"/> with <c>Expected = Current</c> through one
+/// <see cref="MicMixer.ApplyGuarded"/> call. The mixer re-reads the live record at apply time
+/// and skips a field only if the operator moved that field in between, so the click can never
+/// clobber a manual change and the untouched fields still land. The result names the skipped
+/// fields individually and reports <see cref="AcceptStatus.Partial"/> when only some landed.
 /// </para>
 /// <para>
 /// <b>Threading contract.</b> <see cref="Tick"/> runs on the analysis thread (the same
@@ -70,7 +88,7 @@ public sealed class ProposalEngine
     private readonly Func<long> _clock;
     private readonly object _lock = new();
 
-    // Keyed by "deviceId|param", so a new proposal for a field replaces the live one.
+    // Keyed by "deviceId|kind", so a new proposal of a kind replaces the live one.
     private readonly Dictionary<string, MixProposal> _live = new(StringComparer.Ordinal);
 
     // Keyed by "deviceId|kind"; the rate limit and the session-long dismissal.
@@ -105,8 +123,9 @@ public sealed class ProposalEngine
         long now = _clock();
         MixProposal? gate = ProposalPolicy.EvaluateGate(deviceId, snapshot, current, _settings, now);
         MixProposal? gain = ProposalPolicy.EvaluateGain(deviceId, snapshot, current, _settings, now);
-        MixProposal? eq = ProposalPolicy.EvaluateEq(deviceId, snapshot, current, _settings, now);
         MixProposal? deEsser = ProposalPolicy.EvaluateDeEsser(deviceId, snapshot, current, _settings, now);
+        MixProposal? eq = ProposalPolicy.EvaluateEq(
+            deviceId, snapshot, current, _settings, now, deEsserProposalLive: deEsser != null);
         MixProposal? compressor = ProposalPolicy.EvaluateCompressor(deviceId, snapshot, current, _settings, now);
 
         lock (_lock)
@@ -163,17 +182,54 @@ public sealed class ProposalEngine
 
         if (proposal == null)
         {
-            return Task.FromResult(new AcceptResult(proposalId, AcceptStatus.NotLive, default));
+            return Task.FromResult(AcceptResult.NotLive(proposalId));
+        }
+
+        IReadOnlyList<FieldChange> changes = proposal.Changes;
+        var writes = new FieldWrite[changes.Count];
+        for (int i = 0; i < changes.Count; i++)
+        {
+            writes[i] = new FieldWrite(changes[i].Param, changes[i].Current, changes[i].Proposed);
         }
 
         var tcs = new TaskCompletionSource<AcceptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var write = new FieldWrite(proposal.Param, proposal.Current, proposal.Proposed);
         _mixer.ApplyGuarded(
             proposal.DeviceId,
-            new[] { write },
-            _ => tcs.TrySetResult(new AcceptResult(proposalId, AcceptStatus.Skipped, default)),
-            applied => tcs.TrySetResult(new AcceptResult(proposalId, AcceptStatus.Applied, applied)));
+            writes,
+            null,
+            null,
+            (applied, skippedWrites) => tcs.TrySetResult(BuildResult(proposalId, changes, applied, skippedWrites)));
         return tcs.Task;
+    }
+
+    private static AcceptResult BuildResult(
+        string proposalId,
+        IReadOnlyList<FieldChange> changes,
+        StripParameters applied,
+        IReadOnlyList<FieldWrite> skippedWrites)
+    {
+        var skipped = new List<FieldChange>(skippedWrites.Count);
+        var appliedChanges = new List<FieldChange>(changes.Count);
+        for (int i = 0; i < changes.Count; i++)
+        {
+            if (WasSkipped(changes[i].Param, skippedWrites)) skipped.Add(changes[i]);
+            else appliedChanges.Add(changes[i]);
+        }
+
+        AcceptStatus status = skipped.Count == 0
+            ? AcceptStatus.Applied
+            : appliedChanges.Count == 0 ? AcceptStatus.Skipped : AcceptStatus.Partial;
+        return new AcceptResult(proposalId, status, applied, appliedChanges, skipped);
+    }
+
+    private static bool WasSkipped(string param, IReadOnlyList<FieldWrite> skippedWrites)
+    {
+        for (int i = 0; i < skippedWrites.Count; i++)
+        {
+            if (string.Equals(skippedWrites[i].Param, param, StringComparison.Ordinal)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -221,7 +277,7 @@ public sealed class ProposalEngine
         }
 
         _lastProposedAt[kindKey] = now;
-        _live[LiveKey(proposal.DeviceId, proposal.Param)] = proposal;
+        _live[LiveKey(proposal.DeviceId, proposal.Kind)] = proposal;
     }
 
     private void ExpireLocked(long now)
@@ -249,7 +305,7 @@ public sealed class ProposalEngine
         return null;
     }
 
-    private static string LiveKey(string deviceId, string param) => deviceId + "|" + param;
+    private static string LiveKey(string deviceId, ProposalKind kind) => deviceId + "|" + kind;
 
     private static string DismissKey(string deviceId, ProposalKind kind) =>
         deviceId + "|" + kind;

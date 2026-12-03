@@ -42,6 +42,7 @@ public sealed class StripAnalysis
 
     private const int SpeechWindowFrames = 60;        // 3 s of 50 ms frames
     private const int SpeechMinimumFrames = 20;       // 1 s before a fraction is offered
+    private const int PercentileWindowFrames = 120;   // 6 s of speech frames: the spec's evidence floor
     private const int BandAverageMinimumFrames = 20;  // 1 s of speech frames
     private const int StageWindowSamples = 30;        // 3 s at 100 ms
     private const int StageMinimumSamples = 10;       // 1 s before stage state is offered
@@ -93,6 +94,18 @@ public sealed class StripAnalysis
     private int _sibilanceCount;
     private double _sibilanceMedianDb = double.NaN;
     private double _sibilanceExcessDb = double.NaN;
+
+    private readonly double[] _momentaryFrames = new double[PercentileWindowFrames];
+    private readonly double[] _momentaryScratch = new double[PercentileWindowFrames];
+    private int _momentaryWrite;
+    private int _momentaryCount;
+    private double _momentaryP95Lufs = double.NaN;
+
+    private readonly double[] _sibilanceLevelFrames = new double[PercentileWindowFrames];
+    private readonly double[] _sibilanceLevelScratch = new double[PercentileWindowFrames];
+    private int _sibilanceLevelWrite;
+    private int _sibilanceLevelCount;
+    private double _sibilanceP95Dbfs = double.NaN;
 
     private readonly double[] _gateGr = new double[StageWindowSamples];
     private readonly double[] _compressorGr = new double[StageWindowSamples];
@@ -370,6 +383,22 @@ public sealed class StripAnalysis
 
         _bandFrames++;
 
+        if (_loudness.MomentaryLufs is double momentary && !double.IsNaN(momentary))
+        {
+            AddPercentileSample(
+                _momentaryFrames, _momentaryScratch,
+                ref _momentaryWrite, ref _momentaryCount, ref _momentaryP95Lufs, momentary);
+        }
+
+        double sibilanceLevel = _spectral.SibilanceLevelDbfs;
+        if (!double.IsNaN(sibilanceLevel))
+        {
+            AddPercentileSample(
+                _sibilanceLevelFrames, _sibilanceLevelScratch,
+                ref _sibilanceLevelWrite, ref _sibilanceLevelCount, ref _sibilanceP95Dbfs,
+                sibilanceLevel);
+        }
+
         double ratio = _spectral.SibilanceRatioDb;
         if (double.IsNaN(ratio)) return;
 
@@ -394,8 +423,43 @@ public sealed class StripAnalysis
         _sibilanceExcessDb = sorted[percentileIndex] - median;
     }
 
-    private double BandLevelOrNaN(int band)
+    /// <summary>
+    /// Adds one speech-frame value to a trailing percentile ring. The p95 is NaN until the
+    /// ring has held a full 6 s window; sorting a preallocated scratch array allocates nothing.
+    /// </summary>
+    private static void AddPercentileSample(
+        double[] ring,
+        double[] scratch,
+        ref int write,
+        ref int count,
+        ref double p95,
+        double value)
     {
+        ring[write] = value;
+        write = write + 1 == ring.Length ? 0 : write + 1;
+        if (count < ring.Length) count++;
+
+        if (count < ring.Length)
+        {
+            p95 = double.NaN;
+            return;
+        }
+
+        int oldest = write; // the ring is full, so the next slot is the oldest sample
+        for (int i = 0; i < count; i++)
+        {
+            scratch[i] = ring[(oldest + i) % ring.Length];
+        }
+
+        Span<double> sorted = scratch.AsSpan(0, count);
+        sorted.Sort();
+        int index = (int)Math.Ceiling(0.95 * count) - 1;
+        if (index < 0) index = 0;
+        if (index >= count) index = count - 1;
+        p95 = sorted[index];
+    }
+
+    private double BandLevelOrNaN(int band)    {
         if (_bandFrames < BandAverageMinimumFrames) return double.NaN;
         double power = _bandAverage[band];
         return power > 0 ? 10.0 * Math.Log10(power) : double.NaN;
@@ -532,7 +596,11 @@ public sealed class StripAnalysis
             limiterMean,
             limiterPeak,
             gateOpenRatio,
-            stageKnown);
+            stageKnown,
+            _momentaryCount >= PercentileWindowFrames ? _momentaryP95Lufs : double.NaN,
+            _momentaryCount >= PercentileWindowFrames,
+            _sibilanceLevelCount >= PercentileWindowFrames ? _sibilanceP95Dbfs : double.NaN,
+            _sibilanceLevelCount >= PercentileWindowFrames);
         Volatile.Write(ref _sequence, sequence + 2);
     }
 }

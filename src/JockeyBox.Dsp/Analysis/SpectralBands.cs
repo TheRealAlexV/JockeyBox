@@ -56,6 +56,7 @@ public sealed class SpectralBands
     private readonly double _hzPerBin;
 
     private double _sibilanceRatioDb;
+    private double _sibilanceLevelDb;
     private double _flatness;
     private double _centroidHz;
     private double _totalPower;
@@ -120,6 +121,9 @@ public sealed class SpectralBands
     /// <summary>4-8 kHz power relative to 500 Hz-2 kHz power, in dB; NaN before the first analysis.</summary>
     public double SibilanceRatioDb => _sibilanceRatioDb;
 
+    /// <summary>Mean-square level of the 4-8 kHz sibilance band in dBFS; NaN before the first analysis.</summary>
+    public double SibilanceLevelDbfs => _sibilanceLevelDb;
+
     /// <summary>Geometric-mean over arithmetic-mean of the ten band powers, 0..1; NaN before first analysis.</summary>
     public double SpectralFlatness => _flatness;
 
@@ -170,6 +174,7 @@ public sealed class SpectralBands
         if (!_hasPower)
         {
             _sibilanceRatioDb = double.NaN;
+            _sibilanceLevelDb = double.NaN;
             _flatness = double.NaN;
             _centroidHz = double.NaN;
             return;
@@ -179,6 +184,7 @@ public sealed class SpectralBands
         // de-esser proposal needs. Clamp the reference so a silent low band cannot push the
         // figure to +inf; the clamp is documented in the report as a known boundary.
         double referenceSafe = Math.Max(reference, PowerEpsilon);
+        _sibilanceLevelDb = 10.0 * Math.Log10(Math.Max(sibilance, PowerEpsilon));
         _sibilanceRatioDb = Clamp(10.0 * Math.Log10(Math.Max(sibilance, PowerEpsilon) / referenceSafe), -60.0, 60.0);
 
         // Flatness over octave bands, not raw bins: robust to single-bin tonals and cheap.

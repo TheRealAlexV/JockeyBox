@@ -70,6 +70,9 @@ public sealed record CoachSettings
     /// <summary>Boost cap per band; the spec's `min(2, deficit * 0.25)`.</summary>
     public double EqMaxBoostDb { get; init; } = 2.0;
 
+    /// <summary>Cap on the sum of absolute corrections in one proposal (design §4.4).</summary>
+    public double EqMaxTotalCorrectionDb { get; init; } = 6.0;
+
     // ---- De-esser (design §4.6) ----
 
     /// <summary>Music guard: cymbals look like sibilance to an energy ratio.</summary>
@@ -90,6 +93,9 @@ public sealed record CoachSettings
     /// <summary>The spec's de-ess cap; above this is a lisp.</summary>
     public double DeEsserMaxAmount { get; init; } = 6.0;
 
+    /// <summary>Threshold is the p95 sibilance frame level minus this much (design §4.6).</summary>
+    public double DeEsserThresholdOffsetDb { get; init; } = 4.0;
+
     /// <summary>
     /// Ours: each dB of peak-over-median buys half a point of ratio, so the excess magnitude
     /// drives the amount instead of a fixed 4:1.
@@ -109,6 +115,12 @@ public sealed record CoachSettings
 
     /// <summary>4 dB of GR at 3:1 needs 6 dB over threshold; the spec's -6 arithmetic.</summary>
     public double CompressorThresholdOffsetDb { get; init; } = 6.0;
+
+    /// <summary>Ratio never above this on spoken word (design §4.5 hard rule).</summary>
+    public double CompressorMaxRatio { get; init; } = 4.0;
+
+    /// <summary>Release never below this on programme (design §4.5 hard rule).</summary>
+    public double CompressorMinReleaseMs { get; init; } = 50.0;
 
     /// <summary>One instance with the spec defaults.</summary>
     public static CoachSettings Default { get; } = new();
