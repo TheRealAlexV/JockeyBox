@@ -50,6 +50,66 @@ public sealed record CoachSettings
     /// <summary>Short-term loudness at or below this is treated as silence, not a level.</summary>
     public double MinShortTermLufs { get; init; } = -50.0;
 
+    // ---- EQ tilt (design §4.4) ----
+
+    /// <summary>250 Hz or 500 Hz this far above the 1-2 kHz region is boxy.</summary>
+    public double EqBoxinessExcessDb { get; init; } = 4.0;
+
+    /// <summary>2 kHz or 4 kHz this far above the 500 Hz-1 kHz region is harsh.</summary>
+    public double EqHarshnessExcessDb { get; init; } = 5.0;
+
+    /// <summary>8 kHz this far below 2 kHz is dull.</summary>
+    public double EqDullnessDeficitDb { get; init; } = 18.0;
+
+    /// <summary>A proposal below this total correction is not worth a card.</summary>
+    public double EqMinCorrectionDb { get; init; } = 1.5;
+
+    /// <summary>Cut cap per band; the spec's `min(3, excess * 0.5)`.</summary>
+    public double EqMaxCutDb { get; init; } = 3.0;
+
+    /// <summary>Boost cap per band; the spec's `min(2, deficit * 0.25)`.</summary>
+    public double EqMaxBoostDb { get; init; } = 2.0;
+
+    // ---- De-esser (design §4.6) ----
+
+    /// <summary>Music guard: cymbals look like sibilance to an energy ratio.</summary>
+    public double DeEsserSpeechFraction { get; init; } = 0.6;
+
+    /// <summary>p95 minus median of the sibilance ratio below this is not peaky.</summary>
+    public double DeEsserMinExcessDb { get; init; } = 6.0;
+
+    /// <summary>
+    /// Ours, not the spec's: sibilance must also sit this far above the 500 Hz-2 kHz body.
+    /// A band that is merely noisy is not sibilance, so the ratio is a gate, never the trigger.
+    /// </summary>
+    public double DeEsserMinRatioDb { get; init; } = 3.0;
+
+    /// <summary>Amount floor; 3:1 is the gentle end of the 2:1-4:1 speech consensus.</summary>
+    public double DeEsserMinAmount { get; init; } = 3.0;
+
+    /// <summary>The spec's de-ess cap; above this is a lisp.</summary>
+    public double DeEsserMaxAmount { get; init; } = 6.0;
+
+    /// <summary>
+    /// Ours: each dB of peak-over-median buys half a point of ratio, so the excess magnitude
+    /// drives the amount instead of a fixed 4:1.
+    /// </summary>
+    public double DeEsserAmountPerExcessDb { get; init; } = 0.5;
+
+    // ---- Compressor (design §4.5) ----
+
+    /// <summary>Pre-strip crest factor below this is already controlled.</summary>
+    public double CompressorMinCrestDb { get; init; } = 14.0;
+
+    /// <summary>
+    /// Mean gain reduction at or beyond this means the compressor is already working; raising
+    /// the threshold would only add more. The spec's "below 1 dB" trigger, stated as magnitude.
+    /// </summary>
+    public double CompressorAlreadyCompressingDb { get; init; } = 1.0;
+
+    /// <summary>4 dB of GR at 3:1 needs 6 dB over threshold; the spec's -6 arithmetic.</summary>
+    public double CompressorThresholdOffsetDb { get; init; } = 6.0;
+
     /// <summary>One instance with the spec defaults.</summary>
     public static CoachSettings Default { get; } = new();
 }

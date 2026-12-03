@@ -105,12 +105,18 @@ public sealed class ProposalEngine
         long now = _clock();
         MixProposal? gate = ProposalPolicy.EvaluateGate(deviceId, snapshot, current, _settings, now);
         MixProposal? gain = ProposalPolicy.EvaluateGain(deviceId, snapshot, current, _settings, now);
+        MixProposal? eq = ProposalPolicy.EvaluateEq(deviceId, snapshot, current, _settings, now);
+        MixProposal? deEsser = ProposalPolicy.EvaluateDeEsser(deviceId, snapshot, current, _settings, now);
+        MixProposal? compressor = ProposalPolicy.EvaluateCompressor(deviceId, snapshot, current, _settings, now);
 
         lock (_lock)
         {
             ExpireLocked(now);
             PublishLocked(gate, now);
             PublishLocked(gain, now);
+            PublishLocked(eq, now);
+            PublishLocked(deEsser, now);
+            PublishLocked(compressor, now);
         }
     }
 

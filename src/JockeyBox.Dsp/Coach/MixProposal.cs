@@ -11,6 +11,15 @@ public enum ProposalKind
 
     /// <summary>Input gain toward the loudness target, from integrated loudness.</summary>
     Loudness,
+
+    /// <summary>One EQ band from the spectral balance, never a target curve.</summary>
+    EqTilt,
+
+    /// <summary>De-esser amount from peaky sibilance.</summary>
+    DeEsser,
+
+    /// <summary>Compressor threshold from crest factor and current gain reduction.</summary>
+    Compressor,
 }
 
 /// <summary>

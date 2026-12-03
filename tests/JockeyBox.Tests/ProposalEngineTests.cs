@@ -104,6 +104,29 @@ public sealed class ProposalEngineTests
     }
 
     [Fact]
+    public async Task Accept_after_the_operator_moves_an_eq_band_skips_and_keeps_the_move()
+    {
+        var (mixer, engine, _) = New();
+        engine.Tick(Device, Snap(shortTerm: -16, spectralKnown: true, band250: 6, band500: 0, band1k: 0, band2k: 0));
+        MixProposal proposal = engine.LiveProposals(Device).Single(p => p.Param == "eq.band3");
+        Assert.Equal(0, proposal.Current);
+        Assert.Equal(-3, proposal.Proposed);
+
+        // The operator moves the same band after the proposal was shown.
+        mixer.ApplyGuarded(Device, new[] { new FieldWrite("eq.band3", null, 1.5) }, null, null);
+        mixer.Commands.Drain();
+        Assert.Equal(1.5, Live(mixer).Eq.Gain250Db);
+
+        Task<AcceptResult> task = engine.Accept(proposal.Id);
+        mixer.Commands.Drain();
+        AcceptResult result = await task;
+
+        Assert.Equal(AcceptStatus.Skipped, result.Status);
+        Assert.Equal(1.5, Live(mixer).Eq.Gain250Db);
+        mixer.Dispose();
+    }
+
+    [Fact]
     public async Task A_proposal_cannot_be_accepted_twice_even_from_two_threads()
     {
         var (mixer, engine, _) = New();
@@ -251,7 +274,14 @@ public sealed class ProposalEngineTests
         double integrated = -16.0,
         bool integratedMeaningful = false,
         double noiseFloor = -70,
-        bool noiseKnown = false) =>
+        bool noiseKnown = false,
+        bool spectralKnown = false,
+        double band250 = 0,
+        double band500 = 0,
+        double band1k = 0,
+        double band2k = 0,
+        double band4k = 0,
+        double band8k = 0) =>
         new(
             version: 1,
             timestampMs: 10_000,
@@ -265,6 +295,13 @@ public sealed class ProposalEngineTests
             noiseFloorDbfs: noiseFloor,
             noiseFloorKnown: noiseKnown,
             crestFactorDb: 10,
+            band250HzDb: band250,
+            band500HzDb: band500,
+            band1kHzDb: band1k,
+            band2kHzDb: band2k,
+            band4kHzDb: band4k,
+            band8kHzDb: band8k,
+            spectralBandsKnown: spectralKnown,
             speechFraction: 0.8,
             speechKnown: true,
             compressorGainReductionMeanDb: 0,
