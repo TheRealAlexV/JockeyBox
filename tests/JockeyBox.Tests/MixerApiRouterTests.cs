@@ -79,6 +79,37 @@ public sealed class MixerApiRouterTests
     }
 
     [Fact]
+    public void ApplyGuarded_to_an_absent_strip_reports_the_neutral_record()
+    {
+        using var mixer = NewMixer();
+        StripParameters? completed = null;
+        IReadOnlyList<FieldWrite>? skipped = null;
+        int calls = 0;
+        var write = new FieldWrite("eq.band0", null, -3);
+
+        mixer.ApplyGuarded(
+            "no-such-device",
+            new[] { write },
+            null,
+            null,
+            (parameters, notApplied) =>
+            {
+                calls++;
+                completed = parameters;
+                skipped = notApplied;
+            });
+
+        Drain(mixer);
+
+        Assert.Equal(1, calls);
+        Assert.NotNull(skipped);
+        FieldWrite only = Assert.Single(skipped!);
+        Assert.Equal("eq.band0", only.Param);
+        Assert.True(completed.HasValue);
+        Assert.Equal(StripParameters.Neutral, completed.Value);
+    }
+
+    [Fact]
     public void Expected_null_always_writes_even_when_the_live_value_differs()
     {
         using var mixer = NewMixer();

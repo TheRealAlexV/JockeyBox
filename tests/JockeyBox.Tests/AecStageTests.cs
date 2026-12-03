@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using JockeyBox.Audio;
 using JockeyBox.Audio.Coach;
 using JockeyBox.Audio.Endpoints;
 using JockeyBox.Audio.Graph;
+using JockeyBox.Playback;
 using JockeyBox.Settings;
 using JockeyBox.Tools;
 using NAudio.Wave;
@@ -10,6 +12,20 @@ using Xunit;
 using Xunit.Abstractions;
 
 namespace JockeyBox.Tests;
+
+/// <summary>
+/// Skips unless the vendored <c>jbaec.dll</c> loads. The skip is set at discovery because
+/// xunit 2.5's VSTest runner only reports a discovery-time skip as Skipped; a test that
+/// returns early is recorded as Passed. Mirrors <c>RnNoiseRuntimeFactAttribute</c>.
+/// </summary>
+public sealed class NativeAecFactAttribute : FactAttribute
+{
+    public NativeAecFactAttribute()
+    {
+        if (!AecNative.IsAvailable())
+            Skip = "jbaec.dll is a win-x64 runtime, not present on this host";
+    }
+}
 
 /// <summary>
 /// The echo canceller in the real mic path: latency, bypass, allocation and the
@@ -46,10 +62,9 @@ public sealed class AecStageTests
     /// stream has warmed up: the click leaves at +430 samples. This is the number
     /// the ledger charges.
     /// </summary>
-    [Fact]
+    [NativeAecFact]
     public void Output_lags_the_input_by_430_samples()
     {
-        RequireNative();
 
         var reference = new AecReference(Rate, Channels, Block);
         using var stage = new AecStage("latency", reference, deviceLatencyFrames: 0);
@@ -107,10 +122,9 @@ public sealed class AecStageTests
     /// The ledger sees the canceller only while it is actually running. Off, a
     /// neutral strip is still 0 frames; on, it is 430.
     /// </summary>
-    [Fact]
+    [NativeAecFact]
     public void Ledger_charges_430_only_while_the_canceller_runs()
     {
-        RequireNative();
 
         var reference = new AecReference(Rate, Channels, Block);
         var strip = new MicStrip("ledger", new SliceSource(new float[Block * Channels]));
@@ -131,10 +145,9 @@ public sealed class AecStageTests
 
     // ---------------------------------------------------------------- echo
 
-    [Fact]
+    [NativeAecFact]
     public void Single_talk_echo_drops_through_the_mixer()
     {
-        RequireNative();
 
         int blocks = 700;
         double[] music = Music(blocks * Block, seed: 0xAEC001);
@@ -156,10 +169,9 @@ public sealed class AecStageTests
             $"AEC improved ERLE by only {erle - bypass:0.0} dB over bypass");
     }
 
-    [Fact]
+    [NativeAecFact]
     public void Double_talk_talker_survives_through_the_mixer()
     {
-        RequireNative();
 
         int blocks = 700;
         double[] music = Music(blocks * Block, seed: 0xAEC002);
@@ -229,7 +241,7 @@ public sealed class AecStageTests
         }
     }
 
-    [Fact]
+    [NativeAecFact]
     public void Disabled_is_bit_identical_to_the_pre_aec_path()
     {
         int blocks = 40;
@@ -256,10 +268,9 @@ public sealed class AecStageTests
 
     // ---------------------------------------------------------------- safety
 
-    [Fact]
+    [NativeAecFact]
     public void Render_path_allocates_nothing_with_aec_on()
     {
-        RequireNative();
 
         int blocks = 120;
         double[] music = Music(blocks * Block, seed: 0xAEC004);
@@ -295,10 +306,9 @@ public sealed class AecStageTests
         Assert.Equal(0L, allocated);
     }
 
-    [Fact]
+    [NativeAecFact]
     public void Ten_open_close_reopen_cycles_do_not_crash()
     {
-        RequireNative();
 
         for (int cycle = 0; cycle < 10; cycle++)
         {
@@ -344,15 +354,45 @@ public sealed class AecStageTests
         Assert.Equal("mic-new", back.DeviceId);
     }
 
-    // ---------------------------------------------------------------- helpers
-
-    private static void RequireNative()
+    /// <summary>
+    /// The stored flag reaches the engine, on the strip that matches its device. This is
+    /// the only propagation from <see cref="AppSettings.MicDeviceSettings"/> to
+    /// <see cref="MicStrip.AecEnabled"/>; without it AEC stays off for every device, or
+    /// lands on the wrong one, with the JSON round-trip test still green.
+    /// </summary>
+    [Fact]
+    public void Aec_setting_reaches_the_matching_mic_strip()
     {
-        // Without the deployed DLL these are integration tests with nothing to
-        // integrate; the missing-DLL test covers that path honestly.
-        if (!AecNative.IsAvailable())
-            return;
+        var devices = new DeviceService();
+        using var transport = new DualDeckTransport(
+            new DeckChannel("Deck A", devices),
+            new DeckChannel("Deck B", devices));
+        transport.Engine.Mics.AecReference = new AecReference(Rate, Channels, Block);
+
+        var settings = new AppSettings { MicAutoSelected = true };
+        settings.MicDevices.Add(new AppSettings.MicDeviceSettings
+        {
+            DeviceId = "mic-a",
+            Volume = 1f,
+            AecEnabled = true,
+        });
+        settings.MicDevices.Add(new AppSettings.MicDeviceSettings
+        {
+            DeviceId = "mic-b",
+            Volume = 1f,
+            // AecEnabled absent, as in a record written before the member existed.
+        });
+
+        transport.ApplyMicSettings(settings);
+
+        var strips = transport.Engine.Mics.Strips;
+        Assert.Equal(2, strips.Count);
+        Assert.True(strips[0].AecEnabled, "mic-a was stored with AEC on");
+        Assert.NotNull(strips[0].AecReference);
+        Assert.False(strips[1].AecEnabled, "mic-b has no stored flag and must stay off");
     }
+
+    // ---------------------------------------------------------------- helpers
 
     private static float[] Render(double[] near, double[] far, bool withReference, bool enabled)
     {

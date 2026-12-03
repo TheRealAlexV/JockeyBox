@@ -601,7 +601,7 @@ public sealed class MicMixer : IDisposable
         if (strip == null)
         {
             onSkipped?.Invoke(writes);
-            onComplete?.Invoke(default, writes);
+            onComplete?.Invoke(StripParameters.Neutral, writes);
             return;
         }
 
