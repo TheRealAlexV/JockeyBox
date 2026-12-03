@@ -2,6 +2,10 @@ AnalysisScripts/analysis/bpm_scan.py
 AnalysisScripts/analysis/key_scan.py
 AnalysisScripts/analysis/lyric_align.py
 JockeyBox.exe
+jbaec.dll
+libgcc_s_seh-1.dll
+libstdc++-6.dll
+libwinpthread-1.dll
 libvlc/win-x64/hrtfs/dodeca_and_7channel_3DSL_HRTF.sofa
 libvlc/win-x64/libvlc.dll
 libvlc/win-x64/libvlc.lib

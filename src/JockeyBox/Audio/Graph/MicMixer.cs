@@ -35,6 +35,15 @@ public sealed class MicStrip : IDisposable
     /// </summary>
     private readonly PadRing _pad = new(AudioEngine.Channels);
 
+    /// <summary>
+    /// Echo cancellation for this device, or null until the mixer supplies the
+    /// engine's reference. Created disabled; the per-device setting turns it on.
+    /// </summary>
+    private AecStage? _aec;
+
+    private AecReference? _aecReference;
+    private bool _aecEnabled;
+
     private int _padClampLogged;
     private volatile bool _mixerEnabled;
     private int _started;
@@ -151,8 +160,38 @@ public sealed class MicStrip : IDisposable
 
     internal void Maintain(int blockFrames) => _source?.Maintain(blockFrames);
 
-    /// <summary>Chain latency this device declares, in frames (limiter lookahead or 0).</summary>
-    internal int ChainLatencyFrames => _strip.LatencyFrames;
+    /// <summary>
+    /// Chain latency this device declares, in frames: the strip's limiter lookahead
+    /// plus the canceller's measured output delay when it is actually running.
+    /// </summary>
+    internal int ChainLatencyFrames =>
+        _strip.LatencyFrames + (_aec?.Enabled == true ? AecStage.LatencyFrames : 0);
+
+    /// <summary>The engine's program reference, once the mixer has one.</summary>
+    internal AecReference? AecReference
+    {
+        get => _aecReference;
+        set
+        {
+            _aecReference = value;
+            if (value != null) _aec ??= new AecStage(DeviceId, value, DeviceLatencyFrames);
+            _aec?.SetEnabled(_aecEnabled);
+        }
+    }
+
+    /// <summary>
+    /// Per-device opt-in echo cancellation. Default false: an upgrade never
+    /// changes a microphone path the operator did not ask to change.
+    /// </summary>
+    internal bool AecEnabled
+    {
+        get => _aecEnabled;
+        set
+        {
+            _aecEnabled = value;
+            _aec?.SetEnabled(value);
+        }
+    }
 
     /// <summary>
     /// Latency the capture device itself adds, in frames, before this strip ever sees a sample.
@@ -233,14 +272,22 @@ public sealed class MicStrip : IDisposable
     /// </summary>
     internal void Process(float[] buffer, int offset, int channels, int frames)
     {
-        if (!_mixerEnabled) return;
         if (channels != AudioEngine.Channels) return;
+
+        // Echo cancellation is not a creative effect: it runs on the captured block
+        // even when the mixer's strip chain is bypassed. Disabled is a no-op branch.
+        _aec?.Process(buffer, offset, channels, frames);
+
+        if (!_mixerEnabled) return;
         if (_pad.Active) _pad.Process(buffer, offset, channels, frames);
         _strip.Process(buffer, offset, frames);
     }
 
     public void Dispose()
     {
+        _aec?.Dispose();
+        _aec = null;
+
         try { (_capture as IDisposable)?.Dispose(); } catch { }
 
         // An ASIO source is not a MicCapture; releasing it gives the shared driver back.
@@ -309,6 +356,12 @@ public sealed class MicMixer : IDisposable
     public int Count => _strips.Length;
 
     /// <summary>
+    /// The engine's program reference. Set once at construction, before any strip
+    /// exists; <see cref="SetStrips"/> hands it to each strip it builds.
+    /// </summary>
+    public AecReference? AecReference { get; set; }
+
+    /// <summary>
     /// True when any device's pad hit the ceiling and was clamped, so the mix is misaligned by
     /// more than it can compensate. Read by the diagnostics window.
     /// </summary>
@@ -334,6 +387,7 @@ public sealed class MicMixer : IDisposable
         var next = new List<MicStrip>(strips).ToArray();
         foreach (var strip in next)
         {
+            strip.AecReference = AecReference;
             strip.MixerEnabled = _mixerEnabled;
             strip.ApplyStripParameters(ParametersFor(strip.DeviceId));
             strip.Analysis = _coach.Bind(strip.DeviceId);
@@ -383,6 +437,7 @@ public sealed class MicMixer : IDisposable
     public MicStrip Add(string deviceId)
     {
         var strip = new MicStrip(deviceId);
+        strip.AecReference = AecReference;
         strip.MixerEnabled = _mixerEnabled;
         strip.ApplyStripParameters(ParametersFor(strip.DeviceId));
         strip.Analysis = _coach.Bind(strip.DeviceId);
