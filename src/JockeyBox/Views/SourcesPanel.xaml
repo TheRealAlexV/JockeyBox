@@ -15,11 +15,10 @@
         <StackPanel>
                                     <!-- The strip's name, when it has one. A strip with no name
                                          used to leave "STRIP: " standing alone over the rack,
-                                         a header with nothing in it, so the label now draws
-                                         nothing in that case. Hidden rather than Collapsed on
-                                         purpose: the row is the card's top margin, and dropping
-                                         it too raised the card's border from 109 to 89, which
-                                         left the header buttons 7 px above it. -->
+                                         a header with nothing in it, so the label draws nothing
+                                         in that case. The card below carries the top inset
+                                         itself (Margin), because a hidden label kept its row and
+                                         that 20 px was what pushed the rack past the pane. -->
                                     <TextBlock Text="{Binding SelectedMicStrip.Name, StringFormat={}STRIP: {0}}"
                                                FontSize="9" FontWeight="Bold"
                                                Foreground="{StaticResource TextDimBrush}" Margin="0,0,0,8">
@@ -27,10 +26,10 @@
                                             <Style TargetType="TextBlock">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="">
-                                                        <Setter Property="Visibility" Value="Hidden"/>
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding SelectedMicStrip.Name}" Value="{x:Null}">
-                                                        <Setter Property="Visibility" Value="Hidden"/>
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -51,8 +50,9 @@
                                         </TextBlock.Style>
                                     </TextBlock>
             <Border Grid.Row="4" Panel.ZIndex="10" VerticalAlignment="Top"
+                    Margin="0,20,0,0"
                     Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="12,8"
+                    BorderThickness="1" CornerRadius="8" Padding="12,6"
                     Visibility="{Binding ShowStripControls, Converter={StaticResource BoolToVisibility}}">
                 <!-- No height cap: 196 px hid 535 px of rack inside an 817 px pane while
                      the rest of the pane sat empty. The rack now sizes to its content
@@ -82,7 +82,7 @@
                                          delay, so its caption warns like the pitch group's. StripParameters
                                          declares the stage last, after the pitch shifter; the rack reads in
                                          signal order, and the view model's section follows the declaration. -->
-                                    <StackPanel Width="180" Margin="0,0,10,3">
+                                    <StackPanel Width="180" Margin="0,0,10,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -117,7 +117,7 @@
                                     <!-- EQ: ten ISO octave bands, -15..+15 dB (the DSP's own limit,
                                          not the -12 a casual read would assume). Two columns of
                                          five keep the band short enough to sit under the row. -->
-                                    <StackPanel Width="244" Margin="0,0,10,3">
+                                    <StackPanel Width="244" Margin="0,0,10,2">
                                         <TextBlock Text="EQ (dB)" Style="{StaticResource RackGroupTitle}"/>
                                         <Grid Margin="0,3,0,0">
                                             <Grid.ColumnDefinitions>
@@ -201,7 +201,7 @@
                                          on the fader, where it was before. The readout used to be the
                                          row's last child, so DockPanel centred it in the leftover width
                                          and it floated ~89 px off its own switch, in no column at all. -->
-                                    <StackPanel Width="190" Margin="0,0,10,3">
+                                    <StackPanel Width="190" Margin="0,0,10,2">
                                         <TextBlock Text="FILTERS (Hz)" Style="{StaticResource RackGroupTitle}"/>
                                         <DockPanel Style="{StaticResource RackRow}">
                                             <TextBlock Text="HP" Style="{StaticResource RackRowLabel}"/>
@@ -235,7 +235,7 @@
                                     </StackPanel>
 
                                     <!-- Gate: off is neutral, so the pill reads OFF on a fresh strip. -->
-                                    <StackPanel Width="290" Margin="0,0,10,3">
+                                    <StackPanel Width="290" Margin="0,0,10,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -303,7 +303,7 @@
                                     </StackPanel>
 
                                     <!-- Compressor. -->
-                                    <StackPanel Width="290" Margin="0,0,10,3">
+                                    <StackPanel Width="290" Margin="0,0,10,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -384,7 +384,7 @@
                                          band is two ordinary rows whose bounds come from each other:
                                          LO's maximum is HI's position and HI's minimum is LO's, which
                                          stops the pair crossing without inventing a control. -->
-                                    <StackPanel Width="290" Margin="0,0,10,3">
+                                    <StackPanel Width="290" Margin="0,0,10,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -485,7 +485,7 @@
 
                                     <!-- Limiter: the one stage that costs latency, and the CHAIN column
                                          says so the moment it is switched on. -->
-                                    <StackPanel Width="180" Margin="0,0,10,3">
+                                    <StackPanel Width="180" Margin="0,0,10,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -518,7 +518,7 @@
                                          Off is neutral, so the pill reads OFF on a fresh
                                          strip. Wet ends at 0.4 because the engine clamps there: the
                                          slider's right edge is the real ceiling, not a display choice. -->
-                                    <StackPanel Width="180" Margin="0,0,10,3">
+                                    <StackPanel Width="180" Margin="0,0,10,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
@@ -555,7 +555,7 @@
                                          (11.5 ms) shifting down at 48 kHz. A deep down-shift peaks near
                                          22 ms, but that is the splice catching up, not the steady
                                          latency, so the caption names the means only. -->
-                                    <StackPanel Width="180" Margin="0,0,10,3">
+                                    <StackPanel Width="180" Margin="0,0,10,2">
                                         <StackPanel.Resources>
                                             <Style TargetType="Slider" BasedOn="{StaticResource RackFaderOff}"/>
                                         </StackPanel.Resources>
