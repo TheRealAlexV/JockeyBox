@@ -14,6 +14,7 @@ using System.Windows.Media.Imaging;
 using JockeyBox.Activity;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Downloads;
+using JockeyBox.Dsp.Analysis;
 using JockeyBox.Library;
 using JockeyBox.Playback;
 using JockeyBox.Sources;
@@ -1048,6 +1049,56 @@ internal static class UiShot
         host.Arrange(new Rect(0, 0, width, height));
         host.UpdateLayout();
         UiPump.Pump(150);
+
+        // --uishot-loud <live|hot|na|rack>: the channel-strip row with loudness in it.
+        // The sandbox has no capture device, so without this every strip-row capture
+        // shows an empty list and proves nothing about how three numbers sit in 102 px,
+        // or what "n/a" looks like beside them. Fixed values, no audio: this is a
+        // picture of the row's layout, not a measurement of anything.
+        //
+        //   live  two strips, both measured, one running hot on true peak
+        //   hot   the same rows with momentary at or above -9 LUFS
+        //   na    the same rows with nothing measured yet
+        //   rack  one unnamed strip, selected, for the SRC rack: the "STRIP: name" label
+        //         is 20 px of its own, and the rack's fit was proved without it
+        //
+        // It runs after the last pump, not after the settle: the 20 Hz mic tick rebuilds
+        // MicStrips from the engine's (empty) device list, so anything injected before a
+        // pump is gone by the time the frame is rendered.
+        if (Harness.Flag(args, "--uishot-loud") is { } loudState
+            && window.DataContext is MainViewModel loudVm)
+        {
+            bool rackOnly = loudState == "rack";
+            var live = new MicChannelStripViewModel(
+                "stub-a", rackOnly ? "" : "Shure SM7B (stub)", static (_, _) => { }) { Peak = 0.66, IsOpen = true };
+            if (!rackOnly && loudState != "na")
+            {
+                live.ApplyAnalysis(loudState == "hot"
+                    ? new AnalysisSnapshot(1, 0, 480, -7.4, -9.8, -12.1, true, -0.8, -1.1, -58.6, true, 11.4)
+                    : new AnalysisSnapshot(1, 0, 480, -23.0, -21.4, -19.8, true, -6.2, -6.9, -61.2, true, 12.6));
+            }
+
+            var quiet = new MicChannelStripViewModel(
+                "stub-b", "Microphone (Realtek(R) Audio)", static (_, _) => { }) { Peak = 0.12, IsOpen = true };
+            if (loudState == "live" || loudState == "hot")
+                quiet.ApplyAnalysis(new AnalysisSnapshot(2, 0, 480, -38.6, -39.2, -40.1, true, -21.4, -22.0, -64.8, true, 9.1));
+
+            loudVm.MicStrips.Clear();
+            loudVm.MicStrips.Add(live);
+            if (!rackOnly) loudVm.MicStrips.Add(quiet);
+            loudVm.HasMicStripsChanged();
+
+            // The rack shows the *selected* strip, and the selection is what puts the
+            // strip's stages in BandStrip. Same three lines the tick's SyncStripSelection
+            // does, so a capture of SRC shows the rack the operator would see.
+            live.IsSelected = true;
+            loudVm.SelectedMicStrip = live;
+            loudVm.BandStrip.Clear();
+            loudVm.BandStrip.Add(live);
+            loudVm.AreStripControlsOpen = true;
+            host.UpdateLayout();
+            Console.Out.WriteLine($"uishot: loud state={loudState} strips={loudVm.MicStrips.Count}");
+        }
 
         // Opt-in, after the settle and before the render: a pixel scan cannot tell
         // a binding that resolved to nothing from one that resolved and then laid

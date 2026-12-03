@@ -187,7 +187,7 @@
             <Grid Margin="11,0,11,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" MinWidth="70"/>
-                    <ColumnDefinition Width="66"/>
+                    <ColumnDefinition Width="116"/>
                     <ColumnDefinition Width="72"/>
                     <ColumnDefinition Width="72"/>
                     <ColumnDefinition Width="34"/>
@@ -209,6 +209,12 @@
                                ToolTip="{Binding SelectedMicStrip.Name}"
                                Text="{Binding SelectedMicStrip.Name, StringFormat={}editing {0}}"/>
                 </DockPanel>
+                <!-- The three numbers in each row, named once instead of three times per
+                     row: M and S are LUFS, TP is dBTP. -->
+                <TextBlock Grid.Column="1" Text="M/S LUFS · TP dBTP" FontSize="7.5"
+                           Foreground="{StaticResource TextDimBrush}"
+                           VerticalAlignment="Center"
+                           ToolTip="M momentary (400 ms) and S short-term (3 s) loudness in LUFS; TP true peak in dBTP"/>
                 <HeaderedContentControl Grid.Column="2" Template="{StaticResource StripCell}"
                                         Header="CHAIN" Tag="f"
                                         Content="{Binding MixerChainFrames}"
@@ -252,11 +258,14 @@
                                 <Grid.ColumnDefinitions>
                                     <!-- The name is the column that gives way:
                                          at 420 the dock gives the row ~390, and
-                                         the four controls after it need 200 of
+                                         the four controls after it need 250 of
                                          that. A fixed 118 pushed BYP past the
-                                         panel edge. -->
+                                         panel edge. The meter column grew from
+                                         66 to 116 to carry M/S/TP; the name lost
+                                         those 50 px and still clears its 70 px
+                                         floor. -->
                                     <ColumnDefinition Width="*" MinWidth="70"/>
-                                    <ColumnDefinition Width="66"/>
+                                    <ColumnDefinition Width="116"/>
                                     <ColumnDefinition Width="72"/>
                                     <ColumnDefinition Width="72"/>
                                     <ColumnDefinition Width="34"/>
@@ -280,11 +289,89 @@
                                     </TextBlock>
                                 </StackPanel>
 
-                                <Grid Grid.Column="1" Width="56" Height="4" VerticalAlignment="Center"
-                                      Margin="0,0,10,0" AutomationProperties.Name="Input level">
-                                    <Border Background="{StaticResource BorderBrush}"/>
-                                    <Border HorizontalAlignment="Left" Background="{StaticResource AccentABrush}"
-                                            Width="{Binding MeterWidth}"/>
+                                <!-- Level and loudness in one cell, because the row has no
+                                     height to spare: the 56 px peak track sits above the
+                                     three numbers, and the pair is 16 px tall against the
+                                     BYP switch's 18, so a connected row does not grow. The
+                                     track lost a pixel (4 -> 3) to help pay for the second
+                                     line; nothing else moved.
+                                     Momentary loudness is the largest number (it is what a
+                                     syllable moves); short-term is the stability check
+                                     beside it; true peak is the smallest, last, and is the
+                                     one that says "clipping". Units are in the header
+                                     caption rather than three times per row. Each value box is
+                                     reserved at its widest reading, so a digit crossing from -9.9 to
+                                     -10.0 does not shift the two numbers beside it at 20 Hz. -->
+                                <Grid Grid.Column="1" Width="116" VerticalAlignment="Center"
+                                      Margin="0,0,10,0" AutomationProperties.Name="Input level and loudness"
+                                      ToolTip="{Binding AnalysisTip}">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <Grid Grid.Row="0" Width="56" Height="3" HorizontalAlignment="Left">
+                                        <Border Background="{StaticResource BorderBrush}"/>
+                                        <Border HorizontalAlignment="Left" Background="{StaticResource AccentABrush}"
+                                                Width="{Binding MeterWidth}"/>
+                                    </Grid>
+
+                                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,1,0,0">
+                                        <TextBlock Text="M" FontSize="8" Margin="0,0,2,0"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{StaticResource TextDimBrush}"/>
+                                        <TextBlock Text="{Binding MomentaryText}" FontSize="10" Width="28" Margin="0,0,4,0"
+                                                   VerticalAlignment="Center">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                    <Setter Property="FontFamily" Value="Consolas"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding MomentaryText}" Value="n/a">
+                                                            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsHot}" Value="True">
+                                                            <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="S" FontSize="8" Margin="0,0,2,0"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{StaticResource TextDimBrush}"/>
+                                        <TextBlock Text="{Binding ShortTermText}" FontSize="9" Width="25" Margin="0,0,4,0"
+                                                   VerticalAlignment="Center">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                    <Setter Property="FontFamily" Value="Consolas"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding ShortTermText}" Value="n/a">
+                                                            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="TP" FontSize="8" Margin="0,0,2,0"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{StaticResource TextDimBrush}"/>
+                                        <TextBlock Text="{Binding TruePeakText}" FontSize="9" Width="20"
+                                                   VerticalAlignment="Center">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                    <Setter Property="FontFamily" Value="Consolas"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding TruePeakText}" Value="n/a">
+                                                            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </StackPanel>
                                 </Grid>
 
                                 <HeaderedContentControl Grid.Column="2" Template="{StaticResource StripCell}"

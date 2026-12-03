@@ -315,9 +315,7 @@ public sealed class DiagnosticsViewModel : NotifyBase
             CrestFactor = Format(snapshot.CrestFactorDb, "dB");
         }
 
-        private static string Format(double value, string unit) => double.IsNaN(value)
-            ? "n/a"
-            : value.ToString("0.0", CultureInfo.InvariantCulture) + " " + unit;
+        private static string Format(double value, string unit) => LoudnessFormat.WithUnit(value, unit);
     }
 
     /// <summary>One render bus: where it goes and how hot it is this block.</summary>

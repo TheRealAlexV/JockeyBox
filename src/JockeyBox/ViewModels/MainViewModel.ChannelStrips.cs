@@ -193,6 +193,7 @@ public partial class MainViewModel
             strip.IsOpen = strips[i].IsOpen;
             strip.ChainFrames = strips[i].ChainLatencyFrames;
             strip.PadFrames = maxChain - strips[i].ChainLatencyFrames;
+            strip.ApplyAnalysis(mics.Coach.SnapshotFor(strips[i].DeviceId ?? ""));
 
             if (parameters != null && parameters.TryGetValue(strips[i].DeviceId ?? "", out StripParameters applied))
                 strip.Apply(applied);
@@ -235,7 +236,7 @@ public partial class MainViewModel
         return false;
     }
 
-    private void HasMicStripsChanged()
+    internal void HasMicStripsChanged()
     {
         OnPropertyChanged(nameof(HasMicStrips));
         MicStripCountText = MicStrips.Count == 1

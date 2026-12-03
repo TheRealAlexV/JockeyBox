@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Dsp;
+using JockeyBox.Dsp.Analysis;
 using JockeyBox.Dsp.Reverb;
 
 namespace JockeyBox.ViewModels;
@@ -59,6 +60,78 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
     public bool HasLatency => ChainFrames > 0 || PadFrames > 0;
 
     partial void OnPeakChanged(double value) => OnPropertyChanged(nameof(MeterWidth));
+
+    // ---------------------------------------------------------------- loudness
+
+    /// <summary>
+    /// Momentary loudness at or above this reads as hot. A vocal sitting comfortably sits
+    /// near -15 LUFS momentary; -9 is 6 dB above that, where the next thing to happen is a
+    /// clipped consonant rather than a louder singer.
+    /// </summary>
+    private const double HotMomentaryLufs = -9.0;
+
+    private long _analysisVersion = -1;
+
+    /// <summary>400 ms loudness, one decimal, or "n/a" until the analysis has a block.</summary>
+    [ObservableProperty] private string _momentaryText = LoudnessFormat.Missing;
+
+    /// <summary>3 s loudness, one decimal, or "n/a".</summary>
+    [ObservableProperty] private string _shortTermText = LoudnessFormat.Missing;
+
+    /// <summary>True peak in dBTP, one decimal, or "n/a".</summary>
+    [ObservableProperty] private string _truePeakText = LoudnessFormat.Missing;
+
+    /// <summary>True when the strip is running hot; the value also carries a "!" so the
+    /// state survives a reader who cannot tell the warning colour from the normal one.</summary>
+    [ObservableProperty] private bool _isHot;
+
+    /// <summary>The full reading, for the tooltip: the three face values plus what does not
+    /// earn space on a 110 px cell.</summary>
+    [ObservableProperty] private string _analysisTip = "No measurement yet";
+
+    /// <summary>
+    /// Take the latest published snapshot for this strip. The coach publishes once per
+    /// processed block and the UI ticks 20 times a second, so a snapshot already rendered is
+    /// skipped by its version: no string is built for a reading that has not changed.
+    /// <para>A null snapshot means the strip has not completed a block, which is a real
+    /// state (just opened, or a device with no input) and reads "n/a", never zero.</para>
+    /// </summary>
+    public void ApplyAnalysis(AnalysisSnapshot? analysis)
+    {
+        if (analysis is not { } snapshot)
+        {
+            if (_analysisVersion == -1) return;
+            _analysisVersion = -1;
+            MomentaryText = ShortTermText = TruePeakText = LoudnessFormat.Missing;
+            IsHot = false;
+            AnalysisTip = "No measurement yet: this strip has not processed a block.";
+            return;
+        }
+
+        if (snapshot.Version == _analysisVersion) return;
+        _analysisVersion = snapshot.Version;
+
+        IsHot = LoudnessFormat.IsNumber(snapshot.MomentaryLufs)
+            && snapshot.MomentaryLufs >= HotMomentaryLufs;
+
+        string momentary = LoudnessFormat.Number(snapshot.MomentaryLufs);
+        MomentaryText = IsHot ? momentary + "!" : momentary;
+        ShortTermText = LoudnessFormat.Number(snapshot.ShortTermLufs);
+        TruePeakText = LoudnessFormat.Number(snapshot.TruePeakDbtp);
+
+        AnalysisTip =
+            $"Loudness {LoudnessFormat.WithUnit(snapshot.MomentaryLufs, "LUFS")} momentary (400 ms)"
+            + $", {LoudnessFormat.WithUnit(snapshot.ShortTermLufs, "LUFS")} short-term (3 s)"
+            + (snapshot.IntegratedMeaningful
+                ? $", {LoudnessFormat.WithUnit(snapshot.IntegratedLufs, "LUFS")} integrated"
+                : ", integrated n/a")
+            + $"\nPeak {LoudnessFormat.WithUnit(snapshot.TruePeakDbtp, "dBTP")} true"
+            + $", {LoudnessFormat.WithUnit(snapshot.SamplePeakDbfs, "dBFS")} sample"
+            + $"\nNoise floor "
+            + (snapshot.NoiseFloorKnown ? LoudnessFormat.WithUnit(snapshot.NoiseFloorDbfs, "dBFS") : LoudnessFormat.Missing)
+            + $", crest {LoudnessFormat.WithUnit(snapshot.CrestFactorDb, "dB")}"
+            + (IsHot ? "\nHot: momentary is at or above -9 LUFS" : string.Empty);
+    }
 
     /// <summary>Take the engine's applied value. No-op when it is what we already show, so a
     /// slider drag does not get its own value written back over it mid-gesture.</summary>
