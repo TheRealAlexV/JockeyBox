@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using JockeyBox.Audio.Graph;
@@ -157,6 +158,42 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
         _write(DeviceId, new FieldWrite(param, null, value));
         OnPropertyChanged(name);
     }
+
+    // ---------------------------------------------------------------- input gain
+
+    /// <summary>
+    /// Head of the chain: <c>GainStage</c> is the first stage, so this number is the first
+    /// thing the signal meets. 0 dB takes the stage out of circuit and is bit-identical to
+    /// not having it, which is why the value snaps to a 0.5 dB lattice - zero is a step the
+    /// arrows land on, not a position a drag has to hit.
+    /// </summary>
+    public double InputGainDb
+    {
+        get => _p.InputGainDb;
+        set
+        {
+            // Clamp, then land on the 0.5 grid, then take the zero detent: 0 dB is the
+            // stage out of circuit, so it has to be reachable in one step from beside it
+            // rather than only by dragging past it.
+            double stepped = Math.Clamp(value, StripParameters.MinInputGainDb, StripParameters.MaxInputGainDb);
+            stepped = Math.Round(stepped * 2, MidpointRounding.AwayFromZero) / 2;
+            if (Math.Abs(stepped) < 0.25) stepped = 0;
+            Write("in.gain", stepped);
+            OnPropertyChanged(nameof(GainText));
+            OnPropertyChanged(nameof(IsGainActive));
+        }
+    }
+
+    /// <summary>"0.0" at rest, otherwise always signed: the sign, not the colour, is what says the stage is in.</summary>
+    public string GainText => _p.InputGainDb == 0
+        ? "0.0"
+        : _p.InputGainDb.ToString("+0.0;-0.0", CultureInfo.InvariantCulture);
+
+    /// <summary>True when the stage changes the signal. Colour is the second cue here, never the only one.</summary>
+    public bool IsGainActive => _p.InputGainDb != 0;
+
+    /// <summary>One step, 0.5 dB by default; a held nudge button repeats it and the arrow keys call it.</summary>
+    public void NudgeGain(double delta) => InputGainDb = _p.InputGainDb + delta;
 
     // ---------------------------------------------------------------- bypass
 

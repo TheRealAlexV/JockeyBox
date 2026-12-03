@@ -23,6 +23,47 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="/JockeyBox;component/Views/Shared/StatusConsole.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+
+            <!-- The strip row's two frame counters, 12 px tighter than StripCell: the
+                 value box is 24 wide because a frame count is at most four digits at
+                 Consolas 10 (22 px), and the unit stays its own 10. The caption column
+                 keeps the 26 the header's CHAIN needs. -->
+            <ControlTemplate x:Key="StripCellTight" TargetType="HeaderedContentControl">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="26"/>
+                        <ColumnDefinition Width="24"/>
+                        <ColumnDefinition Width="10"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{TemplateBinding Header}"
+                               Style="{StaticResource RackCaption}"/>
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" TextAlignment="Right"
+                               FontFamily="Consolas" FontSize="10"
+                               Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"/>
+                    <TextBlock Grid.Column="2" Text="{TemplateBinding Tag}"
+                               Style="{StaticResource RackCaption}"/>
+                </Grid>
+            </ControlTemplate>
+
+            <!-- The strip row's gain nudge: the panel's own stepper geometry cut down to
+                 the 14 x 8 the row can spare, with the focus ring drawn on the border
+                 because a row that is already out of width has nowhere to put a glow. -->
+            <Style x:Key="GainNudge" TargetType="RepeatButton" BasedOn="{StaticResource StepperNudge}">
+                <Setter Property="Width" Value="14"/>
+                <Setter Property="Height" Value="9"/>
+                <Setter Property="FontSize" Value="7.5"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="ToolTipService.Placement" Value="Left"/>
+                <Style.Triggers>
+                    <!-- IsFocused, not IsKeyboardFocused: a button that has focus in an
+                         inactive window still draws the ring, which is what Tab leaves
+                         behind and what a test can photograph. -->
+                    <Trigger Property="IsFocused" Value="True">
+                        <Setter Property="BorderBrush" Value="{StaticResource AccentABrush}"/>
+                        <Setter Property="Foreground" Value="{StaticResource AccentABrush}"/>
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
         </ResourceDictionary>
     </UserControl.Resources>
 
@@ -57,7 +98,13 @@
                        ToolTip="{Binding StatusText}"/>
         </DockPanel>
         <ScrollViewer Grid.Row="1" x:Name="DockBody" Focusable="False"
-                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <!-- Horizontal scrolling is Disabled rather than Auto on purpose: Auto
+             measures the page at infinite width, so a row whose star column is text
+             keeps its full desired width, the page grows past the dock, and the last
+             cells on every row - PAD, BYP - are laid out off the visible edge with no
+             way to reach them. Measured at the dock's own width the star column gives
+             way instead, which is what the names' CharacterEllipsis was for. -->
         <Grid>
                 <Grid x:Name="DockPageMixer">
                     <Grid.Style>
@@ -186,50 +233,62 @@
                  cells and put PAD 36 px right of the rows' PAD. -->
             <Grid Margin="11,0,11,0">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" MinWidth="70"/>
+                    <!-- 54 is the name's floor now: at the dock's narrowest the row is
+                         390 px against a 392 px lane, and four cells plus the gain
+                         cannot give the name more than this without pushing BYP out.
+                         A longer name trims with an ellipsis and keeps its tooltip. -->
+                    <ColumnDefinition Width="*" MinWidth="54"/>
                     <ColumnDefinition Width="116"/>
-                    <ColumnDefinition Width="72"/>
-                    <ColumnDefinition Width="72"/>
+                    <ColumnDefinition Width="60"/>
+                    <ColumnDefinition Width="60"/>
+                    <!-- Gain takes 44 of these: the value box and a nudge pair. The
+                         caption for it is the header's, like the loudness numbers',
+                         because the row has no width to spend on a third 8 px label. -->
+                    <ColumnDefinition Width="44"/>
                     <ColumnDefinition Width="34"/>
                 </Grid.ColumnDefinitions>
-                <DockPanel Grid.Column="0" LastChildFill="True">
-                    <TextBlock DockPanel.Dock="Left" Text="CHANNEL STRIP" FontSize="9"
-                               FontWeight="Bold" Foreground="{StaticResource TextDimBrush}"
-                               VerticalAlignment="Center"/>
-                    <TextBlock DockPanel.Dock="Left" Text="{Binding MicStripCountText}"
-                               FontSize="9" Foreground="{StaticResource TextDimBrush}"
-                               Margin="8,0,0,0" VerticalAlignment="Center"/>
-                    <TextBlock DockPanel.Dock="Right" Text="MIXER" Style="{StaticResource RackCaption}"
-                               Margin="8,0,6,0" VerticalAlignment="Center"
-                               ToolTip="The switch at the end of this row is the mixer's master gate"/>
-                    <!-- Fill child: yields to the label and trims. -->
-                    <TextBlock FontSize="9" Margin="8,0,0,0" VerticalAlignment="Center"
-                               Foreground="{StaticResource AccentABrush}"
-                               TextTrimming="CharacterEllipsis"
-                               ToolTip="{Binding SelectedMicStrip.Name}"
-                               Text="{Binding SelectedMicStrip.Name, StringFormat={}editing {0}}"/>
-                </DockPanel>
+                <!-- One label, trimmed. Three docked texts cannot share this column: a star
+                     column's wish is its child's wish, so "2 devices" and "editing <name>"
+                     pushed the whole header past the dock and printed over the loudness
+                     caption. They live in the tooltip now; the rows carry the names. -->
+                <TextBlock Grid.Column="0" Text="CHANNEL STRIP" FontSize="9"
+                           FontWeight="Bold" Foreground="{StaticResource TextDimBrush}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.Name="{Binding SelectedMicStrip.Name, StringFormat={}Editing {0}}"
+                           ToolTip="{Binding SelectedMicStrip.Name, StringFormat={}editing {0}}"/>
+                <TextBlock Grid.Column="1" Grid.ColumnSpan="5" Text="MIXER"
+                           Style="{StaticResource RackCaption}"
+                           HorizontalAlignment="Right" VerticalAlignment="Center"
+                           ToolTip="The switch at the end of this row is the mixer's master gate"/>
                 <!-- The three numbers in each row, named once instead of three times per
                      row: M and S are LUFS, TP is dBTP. -->
                 <TextBlock Grid.Column="1" Text="M/S LUFS · TP dBTP" FontSize="7.5"
                            Foreground="{StaticResource TextDimBrush}"
                            VerticalAlignment="Center"
                            ToolTip="M momentary (400 ms) and S short-term (3 s) loudness in LUFS; TP true peak in dBTP"/>
-                <HeaderedContentControl Grid.Column="2" Template="{StaticResource StripCell}"
+                <HeaderedContentControl Grid.Column="2" Template="{StaticResource StripCellTight}"
                                         Header="CHAIN" Tag="f"
                                         Content="{Binding MixerChainFrames}"
                                         VerticalAlignment="Center"
                                         ToolTip="Chain: frames this strip's own stages cost, 240 only from the limiter. Pad: frames the mixer adds so every device lines up. Both 0 = zero added latency."/>
-                <HeaderedContentControl Grid.Column="3" Template="{StaticResource StripCell}"
+                <HeaderedContentControl Grid.Column="3" Template="{StaticResource StripCellTight}"
                                         Header="PAD" Tag="f"
                                         Content="{Binding MixerPadFrames}"
                                         VerticalAlignment="Center"
                                         ToolTip="Pad: frames the mixer adds so every device lines up. 0 = no added latency."/>
+                <!-- The gain column's caption, right-aligned over the value box and
+                     clear of the nudge pair, in the same 7.5 px dim the loudness
+                     caption uses: the row itself cannot spare 22 px for it. -->
+                <TextBlock Grid.Column="4" Text="GAIN dB" FontSize="7.5"
+                           Foreground="{StaticResource TextDimBrush}"
+                           HorizontalAlignment="Right" Margin="0,0,16,0"
+                           VerticalAlignment="Center"
+                           ToolTip="Input gain: -24 to +24 dB in 0.5 dB steps. 0 dB takes the stage out of circuit, so it changes nothing."/>
                 <!-- MIXER caption lives in the name column, not the meter column:
                      the header had five tokens against five row cells, shifted by
                      one, so MIXER sat over an input meter and BYP had nothing above
                      it. The gate is the header of the BYP column. -->
-                <ToggleButton Grid.Column="4" Style="{StaticResource RackGate}"
+                <ToggleButton Grid.Column="5" Style="{StaticResource RackGate}"
                               IsChecked="{Binding IsMixerOn, Mode=TwoWay}"
                               HorizontalAlignment="Right"
                               AutomationProperties.Name="Mixer enable"
@@ -241,7 +300,8 @@
                  column two devices side by side would share 400 px between
                  them, so each row now takes the width and the name column is
                  the one that gives way. -->
-            <ItemsControl ItemsSource="{Binding MicStrips}" Margin="0,4,0,0">
+            <ItemsControl ItemsSource="{Binding MicStrips}" Margin="0,4,0,0"
+                          AutomationProperties.Name="{Binding MicStripCountText}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <StackPanel Orientation="Vertical"/>
@@ -264,10 +324,11 @@
                                          66 to 116 to carry M/S/TP; the name lost
                                          those 50 px and still clears its 70 px
                                          floor. -->
-                                    <ColumnDefinition Width="*" MinWidth="70"/>
+                                    <ColumnDefinition Width="*" MinWidth="54"/>
                                     <ColumnDefinition Width="116"/>
-                                    <ColumnDefinition Width="72"/>
-                                    <ColumnDefinition Width="72"/>
+                                    <ColumnDefinition Width="60"/>
+                                    <ColumnDefinition Width="60"/>
+                                    <ColumnDefinition Width="44"/>
                                     <ColumnDefinition Width="34"/>
                                 </Grid.ColumnDefinitions>
 
@@ -374,16 +435,74 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <HeaderedContentControl Grid.Column="2" Template="{StaticResource StripCell}"
+                                <HeaderedContentControl Grid.Column="2" Template="{StaticResource StripCellTight}"
                                                         Header="CH" Content="{Binding ChainFrames}"
                                                         VerticalAlignment="Center"
                                                         ToolTip="Chain frames: this strip's own stages (limiter lookahead only)"/>
-                                <HeaderedContentControl Grid.Column="3" Template="{StaticResource StripCell}"
+                                <HeaderedContentControl Grid.Column="3" Template="{StaticResource StripCellTight}"
                                                         Header="PAD" Content="{Binding PadFrames}"
                                                         VerticalAlignment="Center"
                                                         ToolTip="Pad frames: delay added to line up with the slowest device"/>
 
-                                <ToggleButton Grid.Column="4" Style="{StaticResource MicToggle}" Width="34"
+                                <!-- Gain, in 48 px: the value and a nudge pair. The stage is
+                                     the head of the chain, so this sits where a strip's
+                                     stages start being counted, and it is the only cell on
+                                     the row whose zero is a state rather than a number: the
+                                     sign says the stage is in, the colour agrees, and a
+                                     0.5 dB lattice puts 0 exactly on the arrow keys. -->
+                                <Grid Grid.Column="4" Width="44" VerticalAlignment="Center"
+                                      PreviewMouseWheel="GainCell_Wheel"
+                                      AutomationProperties.Name="{Binding GainText, StringFormat={}Input gain {0} dB}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="30"/>
+                                        <ColumnDefinition Width="14"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding GainText}" FontFamily="Consolas"
+                                               FontSize="10" TextAlignment="Right"
+                                               VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsGainActive}" Value="True">
+                                                        <Setter Property="Foreground" Value="{StaticResource AccentABrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="9"/>
+                                            <RowDefinition Height="9"/>
+                                        </Grid.RowDefinitions>
+                                        <!-- Held, these repeat; the arrow keys do the same
+                                             step on the focused button, so the pair is the
+                                             pointer's shortcut and never the only way in. -->
+                                        <RepeatButton Grid.Row="0" Style="{StaticResource GainNudge}"
+                                                      Tag="0.5"
+                                                      Click="GainNudge_Click"
+                                                      KeyDown="GainNudge_KeyDown"
+                                                      AutomationProperties.Name="Input gain up"
+                                                      ToolTip="+0.5 dB. Arrow keys step the same amount; 0 dB is a step, not a drag">
+                                            <Path Width="7" Height="4" Stretch="Fill"
+                                                  Data="M0,4 L7,4 L3.5,0 Z"
+                                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RepeatButton}}"/>
+                                        </RepeatButton>
+                                        <RepeatButton Grid.Row="1" Style="{StaticResource GainNudge}"
+                                                      Tag="-0.5"
+                                                      Click="GainNudge_Click"
+                                                      KeyDown="GainNudge_KeyDown"
+                                                      AutomationProperties.Name="Input gain down"
+                                                      ToolTip="-0.5 dB. Arrow keys step the same amount; 0 dB is a step, not a drag">
+                                            <Path Width="7" Height="4" Stretch="Fill"
+                                                  Data="M0,0 L7,0 L3.5,4 Z"
+                                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RepeatButton}}"/>
+                                        </RepeatButton>
+                                    </Grid>
+                                </Grid>
+
+                                <ToggleButton Grid.Column="5" Style="{StaticResource MicToggle}" Width="34"
                                               HorizontalAlignment="Right"
                                               Content="BYP"
                                               IsChecked="{Binding Bypass, Mode=TwoWay}"

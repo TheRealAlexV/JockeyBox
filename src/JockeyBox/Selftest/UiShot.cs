@@ -1098,6 +1098,38 @@ internal static class UiShot
             loudVm.AreStripControlsOpen = true;
             host.UpdateLayout();
             Console.Out.WriteLine($"uishot: loud state={loudState} strips={loudVm.MicStrips.Count}");
+
+            // --uishot-gain <dB>: the row as it reads with the stage in. The second
+            // strip stays at 0 dB, so one frame carries both states and the sign is
+            // the thing a reader can check without knowing the colour.
+            if (Harness.Flag(args, "--uishot-gain") is { } gainText
+                && double.TryParse(gainText, NumberStyles.Float, CultureInfo.InvariantCulture, out double gainDb))
+            {
+                live.InputGainDb = gainDb;
+                host.UpdateLayout();
+                Console.Out.WriteLine($"uishot: gain {live.InputGainDb:0.0} dB on \"{live.Name}\", text \"{live.GainText}\" active {live.IsGainActive}");
+            }
+
+            // --uishot-gain-focus: Tab's landing place, drawn. A focus ring that has
+            // never been rendered is an assumption, not a state.
+            if (Harness.Flag(args, "--uishot-gain-focus") is { } which)
+            {
+                string wanted = which == "down" ? "Input gain down" : "Input gain up";
+                var peer = Descendants<System.Windows.Controls.Primitives.ButtonBase>(host)
+                    .FirstOrDefault(b => System.Windows.Automation.AutomationProperties.GetName(b) == wanted);
+                if (peer is null)
+                {
+                    Console.Out.WriteLine($"uishot: gain focus: no \"{wanted}\" in the tree");
+                }
+                else
+                {
+                    peer.Focus();
+                    System.Windows.Input.Keyboard.Focus(peer);
+                    host.UpdateLayout();
+                    Console.Out.WriteLine(
+                        $"uishot: gain focus {wanted} focused {peer.IsFocused} keyboard {peer.IsKeyboardFocused}");
+                }
+            }
         }
 
         // Opt-in, after the settle and before the render: a pixel scan cannot tell
@@ -1843,6 +1875,58 @@ internal static class UiShot
                 $"uishot: scroll {Owner(scroller)} viewport {scroller.ViewportHeight:0.0}"
                 + $" extent {scroller.ExtentHeight:0.0} scrollable {scroller.ScrollableHeight:0.0}"
                 + $" bar {scroller.ComputedVerticalScrollBarVisibility}");
+        }
+
+        // A strip row that clips a switch is a width statement, not a colour one. Each
+        // cell's desire is printed beside the box it was given, so "it does not fit"
+        // names the column that asked for more than the lane had.
+        // Who sets the panel's width: the strip row's own desire is 505.5 while the
+        // lane is 623.3, so something above the row is asking for the rest.
+        foreach (var mixer in Descendants<MixerPanel>(root))
+        {
+            double panelX = mixer.TransformToAncestor((Visual)root).Transform(new Point(0, 0)).X;
+            Console.Out.WriteLine(
+                $"uishot: mixerpanel actual {mixer.ActualWidth:0.0} want {mixer.DesiredSize.Width:0.0}"
+                + $" x {panelX:0.0} right {panelX + mixer.ActualWidth:0.0}");
+
+            // Names what is wider than the panel: a section that asks for more than the
+            // dock's width drags the whole column out, and the strip row rides along.
+            int shown = 0;
+            foreach (var element in Descendants<FrameworkElement>(mixer))
+            {
+                if (shown == 12) break;
+                if (element.Visibility != Visibility.Visible) continue;
+                if (element.DesiredSize.Width <= mixer.ActualWidth + 1) continue;
+                Console.Out.WriteLine(
+                    $"uishot: wide {element.GetType().Name} \"{element.Name}\""
+                    + $" want {element.DesiredSize.Width:0.0}");
+                shown++;
+            }
+        }
+
+        foreach (var row in Descendants<RadioButton>(root)
+                     .Where(r => r.GroupName == "MicStripChoice" && r.Content is Grid))
+        {
+            var grid = (Grid)row.Content;
+            string cells = string.Join(" ", grid.Children.OfType<FrameworkElement>()
+                .OrderBy(c => Grid.GetColumn(c))
+                .Select(c => $"c{Grid.GetColumn(c)} want {c.DesiredSize.Width:0.0} at {c.ActualWidth:0.0}"));
+            ItemsControl? items = null;
+            for (DependencyObject? node = VisualTreeHelper.GetParent(row); node != null; node = VisualTreeHelper.GetParent(node))
+            {
+                if (node is ItemsControl control) { items = control; break; }
+            }
+
+            double x = row.TransformToAncestor((Visual)root).Transform(new Point(0, 0)).X;
+            double want = grid.Children.OfType<FrameworkElement>().Sum(c => c.DesiredSize.Width);
+            Console.Out.WriteLine(
+                $"uishot: striprow lane {row.ActualWidth:0.0}"
+                + $" items {items?.ActualWidth ?? double.NaN:0.0}/{items?.DesiredSize.Width ?? double.NaN:0.0}"
+                + $" x {x:0.0} right {x + row.ActualWidth:0.0}"
+                + $" root {((FrameworkElement)root).ActualWidth:0.0}"
+                + $" want {want + 22:0.0}"
+                + $" name {grid.ColumnDefinitions[0].ActualWidth:0.0}"
+                + $" {cells}");
         }
 
         foreach (var slider in Descendants<Slider>(root))

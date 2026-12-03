@@ -1,11 +1,14 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 using JockeyBox.Activity;
 using JockeyBox.Tools;
+using JockeyBox.ViewModels;
 
 namespace JockeyBox.Views;
 
@@ -99,6 +102,53 @@ public partial class MixerPanel : UserControl
 
     private void CopyLogLine_Click(object sender, RoutedEventArgs e)
         => CopyToClipboard(ActivityFeed.Shared.SelectedLogLine, "log line");
+
+    // ---- strip row gain -----------------------------------------------------
+    // The value is the view model's; these three know only which button was used and
+    // which direction it means, so the row's XAML stays the only place the layout is.
+
+    private void GainNudge_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: MicChannelStripViewModel strip } element
+            && StepOf(element.Tag) is { } step)
+        {
+            strip.NudgeGain(step);
+        }
+    }
+
+    /// <summary>
+    /// The nudge buttons are the pointer's shortcut: Tab reaches them, and up and down
+    /// step the same 0.5 dB there so a keyboard user never needs the mouse.
+    /// </summary>
+    private void GainNudge_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: MicChannelStripViewModel strip } element) return;
+
+        double direction = e.Key switch
+        {
+            Key.Up => 1,
+            Key.Down => -1,
+            _ => 0,
+        };
+        if (direction == 0) return;
+
+        if (StepOf(element.Tag) is { } step) strip.NudgeGain(Math.Abs(step) * direction);
+        e.Handled = true;
+    }
+
+    /// <summary>A wheel over the value is the same step, and it does not scroll the dock.</summary>
+    private void GainCell_Wheel(object sender, MouseWheelEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: MicChannelStripViewModel strip }) return;
+        double direction = e.Delta > 0 ? 1 : -1;
+        strip.NudgeGain(direction * 0.5);
+        e.Handled = true;
+    }
+
+    private static double? StepOf(object? tag) => tag is string text
+        && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double step)
+            ? Math.Abs(step)
+            : null;
 
     private static void CopyToClipboard(string? text, string what)
     {
