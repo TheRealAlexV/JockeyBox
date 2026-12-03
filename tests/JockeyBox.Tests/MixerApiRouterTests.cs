@@ -14,6 +14,7 @@ namespace JockeyBox.Tests;
 /// </summary>
 public sealed class MixerApiRouterTests
 {
+    private const int BlockFrames = 480;
     private const string Device = "capture:test-device";
     private static readonly string Slug = DeviceControlId.Slug(Device);
 
@@ -169,6 +170,62 @@ public sealed class MixerApiRouterTests
 
         Drain(mixer);
         Assert.Equal(5, Live(mixer).Eq.Gain31Db);
+    }
+
+    [Fact]
+    public void A_guarded_in_gain_write_changes_the_audible_level()
+    {
+        using var mixer = NewMixer();
+        mixer.MixerEnabled = true;
+        var router = NewRouter(mixer);
+        var recording = new float[BlockFrames * 2];
+        var monitor = new float[BlockFrames * 2];
+
+        mixer.Render(BlockFrames, recording, monitor, channels: 2);
+        float before = Peak(recording);
+
+        var outcome = router.Handle("PUT", $"/mixer/strips/{Slug}", """{"in.gain": 6}""");
+        Assert.Equal(202, outcome.Status);
+
+        Drain(mixer);
+        Assert.Equal(6, Live(mixer).InputGainDb);
+
+        mixer.Render(BlockFrames, recording, monitor, channels: 2);
+        float after = Peak(recording);
+
+        Assert.True(Math.Abs(after / before - 2.0) < 0.05,
+            $"+6 dB should double the level; peak went {before:F4} -> {after:F4}");
+    }
+
+    [Fact]
+    public void An_in_gain_write_beyond_max_is_clamped_and_reported()
+    {
+        using var mixer = NewMixer();
+        var router = NewRouter(mixer);
+
+        var outcome = router.Handle("PUT", $"/mixer/strips/{Slug}", """{"in.gain": 40}""");
+        Assert.Equal(202, outcome.Status);
+
+        using var document = JsonDocument.Parse(outcome.Json);
+        JsonElement entry = document.RootElement.GetProperty("clamped").EnumerateArray().Single();
+        Assert.Equal("in.gain", entry.GetProperty("id").GetString());
+        Assert.Equal(40, entry.GetProperty("requested").GetDouble());
+        Assert.Equal(StripParameters.MaxInputGainDb, entry.GetProperty("applied").GetDouble());
+
+        Drain(mixer);
+        Assert.Equal(StripParameters.MaxInputGainDb, Live(mixer).InputGainDb);
+    }
+
+    private static float Peak(float[] samples)
+    {
+        float peak = 0f;
+        foreach (float sample in samples)
+        {
+            float value = Math.Abs(sample);
+            if (value > peak) peak = value;
+        }
+
+        return peak;
     }
 
     private static void Dance(MicMixer mixer, string parameter, double value)

@@ -84,6 +84,11 @@ public static class StripCatalogue
                 p => p.MasterBypass ? 1 : 0,
                 (p, v) => p with { MasterBypass = v > 0.5 }),
 
+            new("in.gain", "Input gain", "Strip", ControlKind.Continuous,
+                StripParameters.MinInputGainDb, StripParameters.MaxInputGainDb, 0.5, 0, "dB",
+                p => p.InputGainDb,
+                (p, v) => p with { InputGainDb = v }),
+
             new("denoise.on", "Denoise", "Noise", ControlKind.Toggle, 0, 1, 1, 0, "",
                 p => p.Noise.Enabled ? 1 : 0,
                 (p, v) => p with { Noise = p.Noise with { Enabled = v > 0.5 } }),

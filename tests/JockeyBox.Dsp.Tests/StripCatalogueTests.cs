@@ -16,7 +16,7 @@ public class StripCatalogueTests
             Assert.True(seen.Add(def.Name), $"duplicate parameter id '{def.Name}'");
         }
 
-        Assert.Equal(48, StripCatalogue.All.Count);
+        Assert.Equal(49, StripCatalogue.All.Count);
     }
 
     [Fact]
