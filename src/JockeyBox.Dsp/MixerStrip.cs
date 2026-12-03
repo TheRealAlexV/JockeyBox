@@ -4,7 +4,8 @@ using JockeyBox.Dsp.RnNoise;
 
 /// <summary>
 /// A live channel strip for one capture endpoint: one mono chain of
-/// <see cref="RnNoiseStage"/>, <see cref="HighPassFilter"/>, <see cref="LowPassFilter"/>,
+/// <see cref="GainStage"/>, <see cref="RnNoiseStage"/>, <see cref="HighPassFilter"/>,
+/// <see cref="LowPassFilter"/>,
 /// <see cref="TenBandEq"/>, <see cref="NoiseGate"/>, <see cref="Compressor"/>,
 /// <see cref="DeEsser"/> and an optional <see cref="Limiter"/>.
 /// <para>
@@ -31,6 +32,7 @@ public sealed class MixerStrip : IDisposable
 {
     private readonly double _sampleRate;
 
+    private readonly GainStage _gain;
     private readonly RnNoiseStage _denoise;
     private readonly HighPassFilter _highPass;
     private readonly LowPassFilter _lowPass;
@@ -56,6 +58,7 @@ public sealed class MixerStrip : IDisposable
         // feel immediate. The processors run their own internal smoothers for the rest.
         int rampFrames = Math.Max(1, (int)Math.Round(sampleRate * 0.010));
 
+        _gain = new GainStage(id: $"{id}.gain");
         _highPass = new HighPassFilter(sampleRate, HighPassFilter.TransparentFrequencyHz,
             id: $"{id}.highpass", rampFrames: rampFrames);
         _lowPass = new LowPassFilter(sampleRate, LowPassFilter.TransparentFrequencyHz,
@@ -94,13 +97,16 @@ public sealed class MixerStrip : IDisposable
     public Limiter? Limiter => _limiter;
 
     /// <summary>Processors in the chain, limiter included only once it exists.</summary>
-    public int ProcessorCount => _limiter is null ? 7 : 8;
+    public int ProcessorCount => _limiter is null ? 8 : 9;
 
     /// <summary>
     /// Latency this strip adds, in frames: the denoiser's 960 while it is active, plus the
     /// limiter's 240 when it is on. The pitch shifter is summed by the interleaved strip.
+    /// <see cref="GainStage"/> is a zero-latency multiplier, so it contributes nothing; the
+    /// term is kept in the ledger so the claim is tied to the stage rather than assumed.
     /// </summary>
     public int LatencyFrames =>
+        _gain.LatencyFrames +
         _denoise.LatencyFrames + (_limiter is not null && !_limiter.Bypass ? _limiter.LatencyFrames : 0);
 
     /// <summary>
@@ -110,7 +116,8 @@ public sealed class MixerStrip : IDisposable
     /// </summary>
     public bool IsPassthrough =>
         _current.MasterBypass ||
-        ((_denoise.Bypass || _denoise.IsNeutral) &&
+        (_gain.Bypass &&
+         (_denoise.Bypass || _denoise.IsNeutral) &&
          (_highPass.Bypass || _highPass.IsNeutral) &&
          (_lowPass.Bypass || _lowPass.IsNeutral) &&
          (_eq.Bypass || _eq.IsFlat) &&
@@ -139,6 +146,9 @@ public sealed class MixerStrip : IDisposable
     {
         _current = p;
         bool bypassAll = p.MasterBypass;
+
+        _gain.GainDb = p.InputGainDb;
+        _gain.Bypass = bypassAll || p.InputGainDb == 0;
 
         _denoise.Apply(p.Noise);
         _denoise.Bypass = bypassAll || p.Noise.IsNeutral;
@@ -196,6 +206,10 @@ public sealed class MixerStrip : IDisposable
     public void Process(Span<float> samples)
     {
         if (IsPassthrough) return;
+
+        // Input trim is the head of the chain, ahead of the denoiser: the operator's gain
+        // rides the raw capture signal the way a console trim would.
+        _gain.Process(samples);
 
         // Denoise first: ahead of the high-pass, the EQ and the gate. See RnNoiseStage's remarks
         // for why this is not placed after the gate.

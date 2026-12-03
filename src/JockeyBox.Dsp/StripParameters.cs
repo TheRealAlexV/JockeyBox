@@ -214,8 +214,16 @@ public readonly record struct StripParameters(
     ReverbParameters Reverb,
     PitchShiftParameters PitchShift = default,
     NoiseSuppressionParameters Noise = default,
-    bool MasterBypass = false)
+    bool MasterBypass = false,
+    double InputGainDb = 0)
 {
+    /// <summary>
+    /// Input trim range. ±24 dB is the usual console-trim span: enough to lift a quiet
+    /// dynamic mic or tame a hot interface, while staying inside <see cref="GainStage"/>'s
+    /// own clamp and far from the level that would drive the rest of the chain into trouble.
+    /// </summary>
+    public const double MinInputGainDb = -24;
+    public const double MaxInputGainDb = 24;
     /// <summary>
     /// The transparent strip: flat EQ, band limits parked at their pass-through edges
     /// (20 Hz high-pass, 20 kHz low-pass), gate and compressor off, no limiter, no master
@@ -231,7 +239,9 @@ public readonly record struct StripParameters(
         DeEsserParameters.Neutral,
         ReverbParameters.Neutral,
         PitchShiftParameters.Neutral,
-        NoiseSuppressionParameters.Neutral);
+        NoiseSuppressionParameters.Neutral,
+        MasterBypass: false,
+        InputGainDb: 0);
 
     /// <summary>
     /// Returns this value with every field inside its valid range. Never throws: NaN becomes
@@ -249,6 +259,7 @@ public readonly record struct StripParameters(
         Reverb = Reverb.Clamp(),
         PitchShift = PitchShift.Clamp(),
         Noise = Noise.Clamp(),
+        InputGainDb = Ranges.Fix(InputGainDb, MinInputGainDb, MaxInputGainDb, 0),
     };
 
     /// <summary>Alias for <see cref="Clamp"/>: the spelling used by callers that mean "make this safe to apply".</summary>

@@ -15,7 +15,7 @@ public class MixerStripTests
         Assert.Equal(StripParameters.Neutral, strip.Parameters);
         Assert.True(strip.IsPassthrough);
         Assert.Equal(0, strip.LatencyFrames);
-        Assert.Equal(7, strip.ProcessorCount);
+        Assert.Equal(8, strip.ProcessorCount);
 
         var input = TestSignals.WhiteNoise(4096, seed: 31);
         var output = (float[])input.Clone();
@@ -156,14 +156,14 @@ public class MixerStripTests
 
         Assert.Null(strip.Limiter);
         Assert.Equal(0, strip.LatencyFrames);
-        Assert.Equal(7, strip.ProcessorCount);
+        Assert.Equal(8, strip.ProcessorCount);
 
         strip.Apply(StripParameters.Neutral with { Limiter = new LimiterParameters(Enabled: true) });
 
         Assert.NotNull(strip.Limiter);
         Assert.Equal(240, strip.Limiter!.LatencyFrames);
         Assert.Equal(240, strip.LatencyFrames);
-        Assert.Equal(8, strip.ProcessorCount);
+        Assert.Equal(9, strip.ProcessorCount);
 
         // Switching it back off restores zero latency and the transparent fast path, without
         // freeing the limiter (so toggling does not churn the heap).
@@ -287,6 +287,79 @@ public class MixerStripTests
         Assert.True(onHighDb < offHighDb - 3,
             $"the de-esser only took {offHighDb - onHighDb:F1} dB off the high band " +
             $"(off {offHighDb:F1} dBFS, on {onHighDb:F1} dBFS)");
+    }
+
+    [Fact]
+    public void Input_gain_at_zero_db_is_bit_transparent()
+    {
+        var strip = new MixerStrip(SampleRate, "mic.gain0");
+        strip.Apply(strip.Parameters with { InputGainDb = 0 });
+
+        Assert.True(strip.IsPassthrough);
+        Assert.Equal(0, strip.LatencyFrames);
+
+        var input = TestSignals.Sine(4096, 440, SampleRate, 0.3);
+        var output = (float[])input.Clone();
+
+        strip.Process(output, 0, output.Length);
+
+        TestSignals.AssertBitExact(input, output, "0 dB input gain must leave the buffer untouched");
+    }
+
+    [Theory]
+    [InlineData(6.0, 2.0)]
+    [InlineData(-6.0, 0.5)]
+    public void Input_gain_scales_a_sine_by_the_requested_db(double gainDb, double factor)
+    {
+        var strip = new MixerStrip(SampleRate, "mic.gain");
+        strip.Apply(strip.Parameters with { InputGainDb = gainDb });
+
+        var input = TestSignals.Sine(SampleRate, 1000, SampleRate, 0.2);
+        var output = (float[])input.Clone();
+
+        strip.Process(output, 0, output.Length);
+
+        // Past the 64-frame ramp, the steady-state ratio is the linear gain.
+        double inRms = TestSignals.Rms(input.AsSpan(1000));
+        double outRms = TestSignals.Rms(output.AsSpan(1000));
+        Assert.Equal(factor, outRms / inRms, 2);
+    }
+
+    [Fact]
+    public void Input_gain_does_not_change_latency()
+    {
+        var strip = new MixerStrip(SampleRate, "mic.gain-latency");
+        Assert.Equal(0, strip.LatencyFrames);
+
+        strip.Apply(strip.Parameters with { InputGainDb = 6 });
+
+        // GainStage reports constant zero; +6 dB must not move the ledger.
+        Assert.Equal(0, strip.LatencyFrames);
+    }
+
+    [Fact]
+    public void Input_gain_beyond_the_catalogue_max_is_clamped()
+    {
+        var strip = new MixerStrip(SampleRate, "mic.gain-clamp");
+        strip.Apply(strip.Parameters with { InputGainDb = 999 });
+
+        Assert.Equal(StripParameters.MaxInputGainDb, strip.Parameters.InputGainDb);
+    }
+
+    [Fact]
+    public void Input_gain_is_a_writable_catalogue_parameter()
+    {
+        ParamDef? def = StripCatalogue.Find("in.gain");
+
+        Assert.NotNull(def);
+        Assert.Equal("in.gain", def!.Name);
+        Assert.Equal("dB", def.Unit);
+        Assert.Equal(0, def.Default);
+        Assert.Equal(StripParameters.MinInputGainDb, def.Min);
+        Assert.Equal(StripParameters.MaxInputGainDb, def.Max);
+
+        StripParameters written = def.Set(StripParameters.Neutral, 6);
+        Assert.Equal(6, written.InputGainDb);
     }
 
     /// <summary>RMS of the band above 5 kHz, after a second of settling.</summary>

@@ -48,7 +48,8 @@ public class MixerSettingsStoreTests : IDisposable
                 AttackMs: 1.5, ReleaseMs: 65, MaxReductionDb: 9, SidechainLowHz: 5000,
                 SidechainHighHz: 10000),
             Reverb: neutral.Reverb,
-            MasterBypass: true);
+            MasterBypass: true,
+            InputGainDb: 7.5);
     }
 
     private static StripParameters Quiet()
@@ -245,6 +246,24 @@ public class MixerSettingsStoreTests : IDisposable
 
         Assert.Equal(first, second);
         Assert.Equal(store.Load().Devices["{capture-a}"], a);
+    }
+
+    [Fact]
+    public void A_record_saved_before_input_gain_existed_loads_at_zero_db()
+    {
+        WriteFile("""
+        {
+          "Schema": 1,
+          "Devices": {
+            "{capture-old}": { "Eq": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "HighPassHz": 20, "HighPassOn": true }
+          }
+        }
+        """);
+
+        var loaded = Store().Load();
+
+        Assert.False(loaded.HasProblem);
+        Assert.Equal(0, loaded.Devices["{capture-old}"].InputGainDb);
     }
 
     [Fact]
