@@ -10,18 +10,29 @@
 
          An independent XAML root: every key it names resolves from app scope
          (Themes/Dark.xaml) plus whatever it merges itself. It merges nothing. -->
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                  Padding="10,0,10,10" Focusable="False">
-        <StackPanel>
-                                    <!-- The strip's name, when it has one. A strip with no name
-                                         used to leave "STRIP: " standing alone over the rack,
-                                         a header with nothing in it, so the label draws nothing
-                                         in that case. The card below carries the top inset
-                                         itself (Margin), because a hidden label kept its row and
-                                         that 20 px was what pushed the rack past the pane. -->
-                                    <TextBlock Text="{Binding SelectedMicStrip.Name, StringFormat={}STRIP: {0}}"
-                                               FontSize="9" FontWeight="Bold"
-                                               Foreground="{StaticResource TextDimBrush}" Margin="0,0,0,8">
+    <Grid Margin="10,0,10,0">
+        <Grid.RowDefinitions>
+            <!-- The caption is a row of its own. It used to be a third inset: the rack
+                 card carried a fixed 20 px top margin because a collapsed caption still
+                 held its row, and then a caption that existed added its own 20 px on top.
+                 Measured at 1518x900: extent 774.7 in a 774 viewport with no name, 794.6
+                 with one, and the panel's own scroller drew a bar in both. A caption row
+                 that takes its room from the pane and a rack row that takes the rest
+                 cannot be taller than the pane, whatever the caption says and however
+                 many stages the rack grows. -->
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+            <!-- The strip's name, when it has one. A strip with no name used to leave
+                 "STRIP: " standing alone over the rack, a header with nothing in it, so
+                 the label draws nothing in that case and its row is 0 px. A long device
+                 name is cut with an ellipsis and repeated in the tooltip rather than
+                 clipped mid-glyph, which is what no-wrap inside a fixed width does. -->
+            <TextBlock Grid.Row="0"
+                       Text="{Binding SelectedMicStrip.Name, StringFormat={}STRIP: {0}}"
+                       FontSize="9" FontWeight="Bold" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding SelectedMicStrip.Name}"
+                       Foreground="{StaticResource TextDimBrush}" Margin="0,0,0,8">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Style.Triggers>
@@ -35,9 +46,9 @@
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-                                    <TextBlock TextWrapping="Wrap" FontSize="10"
-                                               Foreground="{StaticResource TextDimBrush}"
-                                               Text="Attach a microphone in Devices to give this strip something to process.">
+            <TextBlock Grid.Row="0" TextWrapping="Wrap" FontSize="10"
+                       Foreground="{StaticResource TextDimBrush}"
+                       Text="Attach a microphone in Devices to give this strip something to process.">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Setter Property="Visibility" Value="Visible"/>
@@ -49,16 +60,23 @@
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-            <Border Grid.Row="4" Panel.ZIndex="10" VerticalAlignment="Top"
-                    Margin="0,20,0,0"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="12,12,12,0"
-                    Visibility="{Binding ShowStripControls, Converter={StaticResource BoolToVisibility}}">
-                <!-- No height cap: 196 px hid 535 px of rack inside an 817 px pane while
-                     the rest of the pane sat empty. The rack now sizes to its content
-                     and the root scroller above takes over when the pane is too short,
-                     so Auto still scrolls a small window instead of clipping it. -->
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <!-- The rack is the pane's scroll region, not its frame. The row is star
+                 sized, so the card is never taller than the pane and the caption above
+                 it never scrolls away; the inner scroller is what gives when the rack is
+                 taller than its row (a short window, or a band wider than the pane can
+                 pack into one row per stage). Measured at 1518x900: the pane's own
+                 scroller reported 774.0 viewport against a 774.7 extent before this, so
+                 the bar was already being drawn for a fraction of a pixel. -->
+             <Grid Grid.Row="1"
+                   Visibility="{Binding ShowStripControls, Converter={StaticResource BoolToVisibility}}">
+                <Border
+                        Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="12,12,12,0">
+                <ScrollViewer x:Name="RackScroll" Focusable="True" IsTabStop="True"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              FocusVisualStyle="{x:Null}"
+                              AutomationProperties.Name="Selected strip's stages"
+                              AutomationProperties.HelpText="Scrolls when the stages are taller than the panel">
                     <!-- Group spacing is one rule, not a per-group number: every group
                          carries a 3 px bottom gap, so a header always starts clear of
                          whatever the group above ended with instead of inheriting
@@ -597,7 +615,33 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </ScrollViewer>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+                </Border>
+                <!-- Keyboard focus ring for the rack: a shape that appears, so the state
+                     is not a hue alone. It is an overlay rather than a thicker card
+                     border so showing it moves nothing - a 1 px thicker border would
+                     re-wrap the rack under the operator's own eyes when only the
+                     keyboard arrived. It is a sibling rather than a FocusVisualStyle
+                     because WPF draws focus-visual adorners in an adorner layer, and a
+                     panel in a pop-out or in the capture harness has none to draw into.
+                     IsFocused rather than IsKeyboardFocusWithin: this scroller sits in
+                     the tab order and no mouse path focuses it, and logical focus is the
+                     one a harness without an HWND can set, so the ring is a state that
+                     has been seen rather than assumed. -->
+                <Border x:Name="RackFocusRing" BorderThickness="2" CornerRadius="9" Margin="-1"
+                        IsHitTestVisible="False" Focusable="False">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="BorderBrush" Value="{StaticResource AccentABrush}"/>
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsFocused, ElementName=RackScroll}"
+                                             Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                </Border>
+            </Grid>
+    </Grid>
 </UserControl>

@@ -1132,6 +1132,59 @@ internal static class UiShot
             }
         }
 
+        // --uishot-devices <n>: n attached strips, every one named, so "the rack grows
+        // with the device count" is a measurement rather than an assumption. The SRC
+        // panel lays out one selected strip's stages, so n moves the strip list and the
+        // STRIP label, not the rack's contents; the probe lines say what that is worth
+        // in pixels, which is the only part of that sentence worth arguing about.
+        if (Harness.Flag(args, "--uishot-devices") is { } deviceText
+            && int.TryParse(deviceText, out int deviceCount)
+            && deviceCount is >= 1 and <= 8
+            && window.DataContext is MainViewModel deviceVm)
+        {
+            deviceVm.MicStrips.Clear();
+            for (int i = 1; i <= deviceCount; i++)
+            {
+                deviceVm.MicStrips.Add(new MicChannelStripViewModel(
+                    $"stub-{i}", $"Microphone {i} (stub)", static (_, _) => { })
+                    { Peak = 0.66 / i, IsOpen = true });
+            }
+            deviceVm.HasMicStripsChanged();
+
+            var first = deviceVm.MicStrips[0];
+            first.IsSelected = true;
+            deviceVm.SelectedMicStrip = first;
+            deviceVm.BandStrip.Clear();
+            deviceVm.BandStrip.Add(first);
+            deviceVm.AreStripControlsOpen = true;
+            host.UpdateLayout();
+            Console.Out.WriteLine(
+                $"uishot: devices={deviceCount} strips={deviceVm.MicStrips.Count} selected=\"{first.Name}\"");
+        }
+
+        // --uishot-rack-focus: Tab's landing place on the rack's scroll region, drawn.
+        // A focus ring that has never been rendered is an assumption, not a state, and
+        // the ring is a sibling border driven by IsKeyboardFocusWithin, so a picture is
+        // the only proof that the trigger fires.
+        if (Harness.Flag(args, "--uishot-rack-focus") != null)
+        {
+            var rack = Descendants<ScrollViewer>(host).FirstOrDefault(s => s.Name == "RackScroll");
+            if (rack is null)
+            {
+                Console.Out.WriteLine("uishot: rack focus: no RackScroll in the tree");
+            }
+            else
+            {
+                rack.Focus();
+                System.Windows.Input.Keyboard.Focus(rack);
+                host.UpdateLayout();
+                Console.Out.WriteLine(
+                    $"uishot: rack focus focused {rack.IsFocused} keyboard {rack.IsKeyboardFocused}"
+                    + $" focusable {rack.Focusable} tabstop {rack.IsTabStop}"
+                    + $" scrollable {rack.ScrollableHeight:0.0}");
+            }
+        }
+
         // Opt-in, after the settle and before the render: a pixel scan cannot tell
         // a binding that resolved to nothing from one that resolved and then laid
         // out at zero width, because both leave no glyphs behind. The visual tree
@@ -1871,9 +1924,12 @@ internal static class UiShot
 
         foreach (var scroller in Descendants<ScrollViewer>(root))
         {
+            // Both sides of the box: a wrap panel pays for its width in height, so a
+            // height-only line cannot say whether the rack grew or the pane shrank.
             Console.Out.WriteLine(
-                $"uishot: scroll {Owner(scroller)} viewport {scroller.ViewportHeight:0.0}"
-                + $" extent {scroller.ExtentHeight:0.0} scrollable {scroller.ScrollableHeight:0.0}"
+                $"uishot: scroll {Owner(scroller)} viewport {scroller.ViewportWidth:0.0}x{scroller.ViewportHeight:0.0}"
+                + $" extent {scroller.ExtentWidth:0.0}x{scroller.ExtentHeight:0.0}"
+                + $" scrollable {scroller.ScrollableHeight:0.0}"
                 + $" bar {scroller.ComputedVerticalScrollBarVisibility}");
         }
 
