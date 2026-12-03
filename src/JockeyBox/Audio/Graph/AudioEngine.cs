@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using JockeyBox.Audio.Coach;
 using JockeyBox.Audio.Endpoints;
 using JockeyBox.Audio.Virtual;
 using JockeyBox.Settings;
@@ -136,6 +137,11 @@ public sealed class AudioEngine : IDisposable
     private readonly float[] _karaokeABuffer = new float[BlockFrames * Channels];
     private readonly float[] _karaokeBBuffer = new float[BlockFrames * Channels];
     private readonly float[] _deckMix = new float[BlockFrames * Channels];
+
+    // The echo-cancellation reference is this block's program sum, staged here so
+    // the publication is one contiguous copy into the ring: no allocation on the
+    // render thread, no lifetime question about the bus buffers.
+    private readonly float[] _aecProgram = new float[BlockFrames * Channels];
     private readonly float[] _soundboardBlock = new float[BlockFrames * Channels];
     private readonly float[] _soundboardScaled = new float[BlockFrames * Channels];
     private readonly float[] _micRecording = new float[BlockFrames * Channels];
@@ -271,6 +277,7 @@ public sealed class AudioEngine : IDisposable
         Soundboard = new SoundboardBus(Rate, Channels);
         Fader = new FaderEnvelope();
         Mics = new MicMixer();
+        Aec = new AecReference(Rate, Channels, BlockFrames);
 
         // Each deck is read once per block, dry of the program fader: deck volume and
         // duck are applied per frame at fan-out (RenderBlock step 4), next to the
@@ -298,6 +305,13 @@ public sealed class AudioEngine : IDisposable
 
     /// <summary>The recording-device collection: one strip per enabled device.</summary>
     public MicMixer Mics { get; }
+
+    /// <summary>
+    /// What the program output is sending to the speakers, kept for echo
+    /// cancellation. Published once per block after the microphones are read (see
+    /// <c>RenderBlock</c> step 10b); each mic reads it back with its own delay.
+    /// </summary>
+    public AecReference Aec { get; }
 
     /// <summary>One deck plus which side of the crossfader it is on.</summary>
     public readonly record struct DeckSlot(DeckSource Deck, bool IsA);
@@ -1273,6 +1287,20 @@ public sealed class AudioEngine : IDisposable
             bus.Render(BlockFrames);
             _traceBusPeak[(int)bus.Kind] = Samples.Peak(bus.Input, 0, BlockFrames * Channels);
         }
+
+        // 10b. Echo-cancellation reference: exactly what the program buses are
+        //      feeding the devices, post output-delay, with microphones left out.
+        //      Summing the post-delay Output is what makes it "what the speakers
+        //      play": the deck bus already carries a folded soundboard, and an
+        //      unrouted bus is silence here, so this one sum is right for every
+        //      routing. Published once per block, on the render thread, after Mic
+        //      render (step 3) and therefore one block behind it - see
+        //      AecReference for why that floor is the correct alignment.
+        var aec = _aecProgram;
+        var soundboardOutput = _buses[(int)BusKind.Soundboard].Output;
+        for (int i = 0; i < aec.Length; i++)
+            aec[i] = deckABus.Output[i] + deckBBus.Output[i] + soundboardOutput[i];
+        Aec.Publish(aec);
 
         if (_capture != null || ProgramCapture != null)
         {
