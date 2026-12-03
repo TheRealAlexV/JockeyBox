@@ -1,0 +1,250 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using JockeyBox.Audio.Graph;
+using JockeyBox.Dsp;
+using JockeyBox.Dsp.Analysis;
+using JockeyBox.Dsp.Coach;
+
+namespace JockeyBox.Audio.Coach;
+
+/// <summary>Outcome of accepting a proposal.</summary>
+public enum AcceptStatus
+{
+    /// <summary>The guarded write landed on the strip.</summary>
+    Applied,
+
+    /// <summary>The field no longer held the proposed <see cref="MixProposal.Current"/>, so the write was skipped.</summary>
+    Skipped,
+
+    /// <summary>No live proposal with that id (already accepted, dismissed or expired).</summary>
+    NotLive,
+}
+
+/// <summary>The result of <see cref="ProposalEngine.Accept"/>.</summary>
+public readonly record struct AcceptResult(string ProposalId, AcceptStatus Status, StripParameters Parameters);
+
+/// <summary>
+/// Turns an <see cref="AnalysisSnapshot"/> into at most one reversible proposal per catalogue
+/// parameter, and applies a proposal only when the operator explicitly accepts it.
+/// <para>
+/// <b>Never auto-applies.</b> <see cref="Tick"/> is the only path that creates proposals and it
+/// never calls a writer. The only write in this class is inside <see cref="Accept"/>, which is
+/// reached solely from an operator action. There is no background path, flag or timer that
+/// applies anything.
+/// </para>
+/// <para>
+/// <b>Guarded write.</b> <see cref="Accept"/> sends one <see cref="FieldWrite"/> with
+/// <c>Expected = Current</c> through <see cref="MicMixer.ApplyGuarded"/>. The mixer re-reads the
+/// live record at apply time and skips the write if the operator moved that field in between, so
+/// the click can never clobber a manual change. A skip is reported as
+/// <see cref="AcceptStatus.Skipped"/>.
+/// </para>
+/// <para>
+/// <b>Threading contract.</b> <see cref="Tick"/> runs on the analysis thread (the same
+/// background context that drains <see cref="StripAnalysis"/>); <see cref="Accept"/>,
+/// <see cref="Dismiss"/> and <see cref="ReArm"/> run on the UI thread; readers may call
+/// <see cref="LiveProposals"/> from either. All engine state is behind one lock, and the render
+/// thread never calls any of these methods, so the lock can never block audio. The engine does
+/// not allocate on the audio path because it has no audio path: <see cref="Tick"/> allocates a
+/// proposal record and two short strings only when it actually publishes, and nothing when the
+/// strip is well set up.
+/// </para>
+/// <para>
+/// <b>Quiet by construction.</b> A proposal lives for <see cref="ProposalTtlMs"/> (30 s); a kind
+/// re-proposes at most once per <see cref="ReProposeCooldownMs"/> (15 s); and a dismissal
+/// silences that kind for the rest of the engine's life (the session), until
+/// <see cref="ReArm"/>. The resting state is no proposals.
+/// </para>
+/// </summary>
+public sealed class ProposalEngine
+{
+    /// <summary>Minimum gap between two proposals of the same kind on the same device.</summary>
+    public const long ReProposeCooldownMs = 15_000;
+
+    /// <summary>Age after which an unaccepted proposal is stale and is dropped.</summary>
+    public const long ProposalTtlMs = 30_000;
+
+    private readonly MicMixer _mixer;
+    private readonly CoachSettings _settings;
+    private readonly Func<long> _clock;
+    private readonly object _lock = new();
+
+    // Keyed by "deviceId|param", so a new proposal for a field replaces the live one.
+    private readonly Dictionary<string, MixProposal> _live = new(StringComparer.Ordinal);
+
+    // Keyed by "deviceId|kind"; the rate limit and the session-long dismissal.
+    private readonly Dictionary<string, long> _lastProposedAt = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _dismissedAt = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Builds the engine over <paramref name="mixer"/> (the guarded write target) with the
+    /// spec defaults. <paramref name="clock"/> is injectable so expiry and rate-limit tests do
+    /// not sleep.
+    /// </summary>
+    public ProposalEngine(MicMixer mixer, CoachSettings? settings = null, Func<long>? clock = null)
+    {
+        _mixer = mixer ?? throw new ArgumentNullException(nameof(mixer));
+        _settings = settings ?? CoachSettings.Default;
+        _clock = clock ?? (() => Environment.TickCount64);
+    }
+
+    /// <summary>The policy numbers in force.</summary>
+    public CoachSettings Settings => _settings;
+
+    /// <summary>
+    /// Evaluate one snapshot for one device. Call from the analysis thread. The current value
+    /// is read from the mixer's published strip snapshot at call time; if the device is unknown
+    /// nothing happens. Publishes at most one proposal per target parameter.
+    /// </summary>
+    public void Tick(string deviceId, in AnalysisSnapshot snapshot)
+    {
+        if (string.IsNullOrEmpty(deviceId)) return;
+        if (!_mixer.SnapshotStrips().TryGetValue(deviceId, out StripParameters current)) return;
+
+        long now = _clock();
+        MixProposal? gate = ProposalPolicy.EvaluateGate(deviceId, snapshot, current, _settings, now);
+        MixProposal? gain = ProposalPolicy.EvaluateGain(deviceId, snapshot, current, _settings, now);
+
+        lock (_lock)
+        {
+            ExpireLocked(now);
+            PublishLocked(gate, now);
+            PublishLocked(gain, now);
+        }
+    }
+
+    /// <summary>Live proposals for a device, expired ones pruned first. Safe from any thread.</summary>
+    public IReadOnlyList<MixProposal> LiveProposals(string deviceId)
+    {
+        long now = _clock();
+        lock (_lock)
+        {
+            ExpireLocked(now);
+            var list = new List<MixProposal>();
+            foreach (MixProposal proposal in _live.Values)
+            {
+                if (string.Equals(proposal.DeviceId, deviceId, StringComparison.Ordinal)) list.Add(proposal);
+            }
+
+            return list;
+        }
+    }
+
+    /// <summary>Drop expired proposals now. <see cref="Tick"/> and readers also call this.</summary>
+    public void Expire()
+    {
+        lock (_lock) ExpireLocked(_clock());
+    }
+
+    /// <summary>
+    /// Accept a live proposal. Queues exactly one guarded write and completes when the render
+    /// queue has applied (or skipped) it. Call from the UI thread. The proposal is removed
+    /// before the write is queued, so it cannot be accepted twice.
+    /// </summary>
+    public Task<AcceptResult> Accept(string proposalId)
+    {
+        MixProposal? proposal = null;
+        lock (_lock)
+        {
+            string? key = FindKeyLocked(proposalId);
+            if (key != null)
+            {
+                proposal = _live[key];
+                _live.Remove(key);
+            }
+        }
+
+        if (proposal == null)
+        {
+            return Task.FromResult(new AcceptResult(proposalId, AcceptStatus.NotLive, default));
+        }
+
+        var tcs = new TaskCompletionSource<AcceptResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var write = new FieldWrite(proposal.Param, proposal.Current, proposal.Proposed);
+        _mixer.ApplyGuarded(
+            proposal.DeviceId,
+            new[] { write },
+            _ => tcs.TrySetResult(new AcceptResult(proposalId, AcceptStatus.Skipped, default)),
+            applied => tcs.TrySetResult(new AcceptResult(proposalId, AcceptStatus.Applied, applied)));
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// Dismiss a proposal: drop it and silence its kind for the rest of the session. Returns
+    /// false when the id is not live. Call from the UI thread.
+    /// </summary>
+    public bool Dismiss(string proposalId)
+    {
+        lock (_lock)
+        {
+            string? key = FindKeyLocked(proposalId);
+            if (key == null) return false;
+
+            MixProposal proposal = _live[key];
+            _live.Remove(key);
+            _dismissedAt[DismissKey(proposal.DeviceId, proposal.Kind)] = _clock();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Let a dismissed kind speak again ("Check again"). Clears the session dismissal and its
+    /// rate limit. Call from the UI thread.
+    /// </summary>
+    public void ReArm(string deviceId, ProposalKind kind)
+    {
+        lock (_lock)
+        {
+            string key = DismissKey(deviceId, kind);
+            _dismissedAt.Remove(key);
+            _lastProposedAt.Remove(key);
+        }
+    }
+
+    private void PublishLocked(MixProposal? proposal, long now)
+    {
+        if (proposal == null) return;
+
+        string kindKey = DismissKey(proposal.DeviceId, proposal.Kind);
+        if (_dismissedAt.ContainsKey(kindKey)) return;
+        if (_lastProposedAt.TryGetValue(kindKey, out long last) &&
+            now - last < ReProposeCooldownMs)
+        {
+            return;
+        }
+
+        _lastProposedAt[kindKey] = now;
+        _live[LiveKey(proposal.DeviceId, proposal.Param)] = proposal;
+    }
+
+    private void ExpireLocked(long now)
+    {
+        List<string>? dead = null;
+        foreach (KeyValuePair<string, MixProposal> pair in _live)
+        {
+            if (now - pair.Value.ObservedAtMs > ProposalTtlMs)
+            {
+                (dead ??= new List<string>()).Add(pair.Key);
+            }
+        }
+
+        if (dead == null) return;
+        foreach (string key in dead) _live.Remove(key);
+    }
+
+    private string? FindKeyLocked(string proposalId)
+    {
+        foreach (KeyValuePair<string, MixProposal> pair in _live)
+        {
+            if (string.Equals(pair.Value.Id, proposalId, StringComparison.Ordinal)) return pair.Key;
+        }
+
+        return null;
+    }
+
+    private static string LiveKey(string deviceId, string param) => deviceId + "|" + param;
+
+    private static string DismissKey(string deviceId, ProposalKind kind) =>
+        deviceId + "|" + kind;
+}

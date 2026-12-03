@@ -229,6 +229,13 @@ public sealed class MicStrip : IDisposable
     /// </summary>
     internal StripParameters Parameters => _strip.Parameters;
 
+    /// <summary>
+    /// This device's channel-0 stage, the one the latency ledger also reads. The Mic Coach
+    /// binds it so <see cref="StripAnalysis"/> can report the gate and compressor actually
+    /// doing work, instead of the "unknown" it reports with no strip attached.
+    /// </summary>
+    internal MixerStrip StageChannel => _strip[0];
+
     private AnalysisTap? _analysis;
 
     /// <summary>
@@ -390,7 +397,7 @@ public sealed class MicMixer : IDisposable
             strip.AecReference = AecReference;
             strip.MixerEnabled = _mixerEnabled;
             strip.ApplyStripParameters(ParametersFor(strip.DeviceId));
-            strip.Analysis = _coach.Bind(strip.DeviceId);
+            strip.Analysis = _coach.Bind(strip.DeviceId, strip.StageChannel);
             strip.Start();
         }
 
@@ -440,7 +447,7 @@ public sealed class MicMixer : IDisposable
         strip.AecReference = AecReference;
         strip.MixerEnabled = _mixerEnabled;
         strip.ApplyStripParameters(ParametersFor(strip.DeviceId));
-        strip.Analysis = _coach.Bind(strip.DeviceId);
+        strip.Analysis = _coach.Bind(strip.DeviceId, strip.StageChannel);
         strip.Start();
 
         MicStrip[] next;
