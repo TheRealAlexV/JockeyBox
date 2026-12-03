@@ -50,6 +50,10 @@ public sealed class XamlBindingGuardTests
         ["SpotifyView.xaml"] = typeof(SpotifyViewModel),
         ["YouTubeView.xaml"] = typeof(YouTubeViewModel),
 
+        // The Mic Coach card is its own control so it can be measured without the whole
+        // mixer; its context is the card view model, not the window's.
+        ["CoachCard.xaml"] = typeof(CoachCardViewModel),
+
         // Views with a context of their own.
         ["PreviewBar.xaml"] = typeof(PreviewBarViewModel),
         ["DiagnosticsWindow.xaml"] = typeof(DiagnosticsViewModel),

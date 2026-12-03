@@ -88,6 +88,11 @@ public partial class MainViewModel
     {
         OnPropertyChanged(nameof(HasSelectedMicStrip));
         OnPropertyChanged(nameof(ShowStripControls));
+
+        // The card follows the strip the rack is editing, so a different strip shows its own
+        // proposals at once rather than a second later, and no strip hides the card.
+        RefreshCoachCard();
+
         if (value == null) return;
 
         // Selection is the mic row's selection: choosing a strip retargets the gain,
@@ -214,6 +219,11 @@ public partial class MainViewModel
 
         SyncStripSelection();
         PersistMixerIfDue();
+
+        // Feed the coach from the same tick, at 1 Hz rather than meter rate: a proposal is
+        // built from multi-second averages and lives for 30 s, so a second of lag is invisible
+        // and twenty evaluations a second would only add work.
+        if (_coachTicks++ % CoachTickEvery == 0) CoachTick(mics);
     }
 
     private int MaxPad()

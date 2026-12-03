@@ -12,8 +12,10 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using JockeyBox.Activity;
+using JockeyBox.Audio.Coach;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Downloads;
+using JockeyBox.Dsp;
 using JockeyBox.Dsp.Analysis;
 using JockeyBox.Library;
 using JockeyBox.Playback;
@@ -203,6 +205,12 @@ internal static class UiShot
                 RailMixCycle(panes);
         }
 
+        // --uishot-coach <mode>: put a real Mic Coach proposal on the strips page. The
+        // reading is injected (no capture device in the harness), but the proposal is the
+        // real policy's, the accept is the real guarded write, and the card is the real one.
+        if (Harness.Flag(args, "--uishot-coach") is { } coachMode
+            && window.DataContext is MainViewModel coachVm)
+            SeedCoach(coachVm, coachMode, window as MainWindow);
 
 
 
@@ -1881,6 +1889,112 @@ internal static class UiShot
     /// numbers: TrackRowGrid is a fixed 28 px and the item container adds 3 px above
     /// and below, so a row is 34 px and a partly visible row does not count.
     /// </summary>
+    /// <summary>
+    /// <c>--uishot-coach proposal|accepted|partial|dismissed</c>: seed the selected strip with
+    /// one reading that the real policy turns into a compressor proposal, show the real card,
+    /// and in the accept modes press its Accept.
+    ///
+    /// <para><b>What is real.</b> The policy, the engine's lifecycle, the guarded write and the
+    /// card are the shipped ones. The reading is injected because the harness has no capture
+    /// device feeding this strip; nothing here pretends audio went through a microphone. The
+    /// render queue has no audio thread in a uishot run, so the harness drains it by hand,
+    /// exactly what the render thread would do.</para>
+    /// </summary>
+    private static void SeedCoach(MainViewModel vm, string mode, MainWindow? window)
+    {
+        window?.SelectDockPage("strips");
+        ProposalEngine? engine = vm.EnsureCoachEngine();
+        MicMixer? mics = vm.MicBus;
+        CoachCardViewModel? card = vm.Coach;
+        string id = vm.SelectedMicStrip?.DeviceId
+                    ?? mics?.Strips.FirstOrDefault()?.DeviceId
+                    ?? "";
+        if (engine == null || mics == null || card == null || id.Length == 0)
+        {
+            Console.Out.WriteLine($"uishot: coach seeded NO (engine={engine != null} mixer={mics != null} device='{id}')");
+            return;
+        }
+
+        // A known starting point, so the proposal is the compressor's whole set rather than
+        // whatever the sandbox profile happened to hold.
+        mics.ApplyGuarded(id, new[]
+        {
+            new FieldWrite("comp.on", null, 0),
+            new FieldWrite("comp.threshold", null, -40),
+            new FieldWrite("comp.ratio", null, 8),
+            new FieldWrite("comp.attack", null, 30),
+            new FieldWrite("comp.release", null, 300),
+            new FieldWrite("comp.knee", null, 0),
+        }, null, null, null);
+        mics.Commands.Drain();
+
+        long now = Environment.TickCount64;
+        var reading = new AnalysisSnapshot(
+            version: 1, timestampMs: now, framesProcessed: 480L * 400,
+            momentaryLufs: -12, shortTermLufs: -16, integratedLufs: double.NaN,
+            integratedMeaningful: false, truePeakDbtp: -3, samplePeakDbfs: -6,
+            noiseFloorDbfs: double.NaN, noiseFloorKnown: false, crestFactorDb: 19,
+            speechFraction: 0.8, speechKnown: true,
+            gateOpenRatio: 0.7, stageStateKnown: true,
+            momentaryP95Lufs: -12, momentaryP95Known: true);
+
+        // The card follows the strip the rack has selected; a sandbox profile that names a
+        // device the host no longer has leaves nothing selected, so select it the way the
+        // mic row does before asking for the card.
+        if (!string.Equals(vm.SelectedMicDeviceId, id, StringComparison.Ordinal))
+        {
+            vm.SelectedMicDeviceId = id;
+            UiPump.Pump(30);
+        }
+
+        var stripsNow = mics.SnapshotStrips();
+        engine.Tick(id, reading);
+        vm.RefreshCoachCard();
+        UiPump.Pump(40);
+        Console.Out.WriteLine(
+            $"uishot: coach pre strips={mics.Strips.Count} snapshot={stripsNow.Count}" +
+            $" has={stripsNow.ContainsKey(id)} live={engine.LiveProposals(id).Count}" +
+            $" comp={(stripsNow.TryGetValue(id, out StripParameters stored) ? stored.Compressor.Enabled.ToString() : "?")}");
+
+        if (mode is "accepted" or "partial")
+        {
+            if (mode == "partial")
+            {
+                // The operator moved Attack between the proposal and the click. The card must
+                // report the skip by name, not call the partial write "accepted".
+                mics.ApplyGuarded(id, new[] { new FieldWrite("comp.attack", null, 25) },
+                    null, null, null);
+                mics.Commands.Drain();
+            }
+
+            _ = card.AcceptCommand.ExecuteAsync(null);
+            for (int i = 0; i < 120 && card.IsProposalMode; i++)
+            {
+                mics.Commands.Drain();
+                UiPump.Pump(10);
+            }
+        }
+        else if (mode == "dismissed")
+        {
+            card.DismissCommand.Execute(null);
+            UiPump.Pump(20);
+        }
+
+        // What the strip holds now, read from the mixer's published record: in the accept
+        // modes this is the write the card reported, not a copy of the proposal.
+        var after = mics.SnapshotStrips();
+        string comp = after.TryGetValue(id, out StripParameters live)
+            ? $"on={live.Compressor.Enabled} thr={live.Compressor.ThresholdDb} ratio={live.Compressor.Ratio}" +
+              $" atk={live.Compressor.AttackMs} rel={live.Compressor.ReleaseMs} knee={live.Compressor.KneeDb}"
+            : "?";
+
+        Console.Out.WriteLine(
+            $"uishot: coach mode={mode} device='{id}' proposal={card.IsProposalMode}" +
+            $" outcome={card.IsOutcomeMode} dismissed={card.IsDismissedMode}" +
+            $" changes={card.Changes.Count} stage={card.HasStageNote}" +
+            $" say='{card.OutcomeText}' strip[{comp}]");
+    }
+
     /// <summary>
     /// Opt-in layout probe: the numbers a capture cannot show. "The window grew" is a
     /// statement about extents, not about drawn ink; a scrollbar is a few dark pixels

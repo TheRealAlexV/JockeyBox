@@ -547,6 +547,10 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
+            <!-- The Mic Coach, directly under the strip it advises on. Collapsed while there
+                 is nothing to say: the resting state of the rack is the rack, not an empty card. -->
+            <views:CoachCard DataContext="{Binding Coach}" Margin="0,1,0,0"/>
+
             <!-- Nothing enabled is a state, said out loud rather than shown as an empty box. -->
             <TextBlock Text="No microphones enabled. Turn one on in Settings › Inputs."
                        FontSize="9" Foreground="{StaticResource TextDimBrush}" Margin="0,6,0,0">
