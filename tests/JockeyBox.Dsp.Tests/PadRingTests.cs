@@ -14,7 +14,7 @@ public class PadRingTests
 
         Assert.Equal(500, pad.TargetFrames);
         Assert.False(pad.Clamped, $"500 frames is below the {PadRing.MaxFrames}-frame ceiling");
-        Assert.True(pad.CapacityFrames >= 500, "the ring must grow to hold the pad it was given");
+        Assert.Equal(PadRing.MaxFrames, pad.CapacityFrames);
 
         // Let the ramp settle first: a pad change slides over 480 frames instead of stepping.
         pad.Process(new float[1024 * Channels], 0, Channels, 1024);
@@ -91,6 +91,36 @@ public class PadRingTests
     }
 
     [Fact]
+    public void Clamped_flag_clears_when_subsequent_pad_fits()
+    {
+        var pad = new PadRing(Channels);
+        pad.SetPadding(PadRing.MaxFrames + 500);
+        Assert.True(pad.Clamped);
+        Assert.Equal(PadRing.MaxFrames, pad.TargetFrames);
+
+        pad.SetPadding(240);
+        Assert.False(pad.Clamped);
+        Assert.Equal(240, pad.TargetFrames);
+    }
+
+    [Fact]
+    public void SetPadding_does_not_allocate()
+    {
+        var pad = new PadRing(Channels);
+        pad.SetPadding(100);
+
+        long bytes = AllocationAssert.Measure(() =>
+        {
+            pad.SetPadding(240);
+            pad.SetPadding(960);
+            pad.SetPadding(4096);
+            pad.SetPadding(0);
+        });
+
+        Assert.Equal(0, bytes);
+    }
+
+    [Fact]
     public void Zero_pad_is_bit_exact()
     {
         var pad = new PadRing(Channels);
@@ -105,10 +135,8 @@ public class PadRingTests
     }
 
     [Fact]
-    public void Render_path_allocates_nothing_after_the_ring_grew()
+    public void Render_path_allocates_nothing()
     {
-        // Growing the ring is the settings/route path's job, so SetPadding may allocate. The
-        // render path (Process) must not.
         var pad = new PadRing(Channels);
         pad.SetPadding(500);
 

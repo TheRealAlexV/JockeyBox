@@ -243,7 +243,8 @@ public sealed class DiagnosticsViewModel : NotifyBase
 
             probe.Apply(parameters);
             Processors = probe.ProcessorCount.ToString(CultureInfo.InvariantCulture);
-            Chain = strip.ChainLatencyFrames.ToString(CultureInfo.InvariantCulture);
+            string chainText = strip.ChainLatencyFrames.ToString(CultureInfo.InvariantCulture);
+            Chain = strip.LatencyClamped ? chainText + " (clamped)" : chainText;
             Pad = padFrames.ToString(CultureInfo.InvariantCulture);
         }
     }

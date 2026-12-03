@@ -257,6 +257,13 @@ public sealed class MicMixer : IDisposable
     /// <summary>Applied strip settings keyed by capture endpoint id; reloaded on route changes.</summary>
     private readonly Dictionary<string, StripParameters> _stored = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Published immutable snapshot of strip parameters (stored settings plus neutral defaults for attached devices).
+    /// Updated under <see cref="_gate"/> on write, read lock-free by readers such as <see cref="SnapshotStrips"/>.
+    /// </summary>
+    private volatile IReadOnlyDictionary<string, StripParameters> _snapshot =
+        new Dictionary<string, StripParameters>(StringComparer.Ordinal);
+
     private volatile bool _mixerEnabled;
 
     /// <summary>The strips, in settings order. Replaced wholesale on route changes.</summary>
@@ -301,6 +308,7 @@ public sealed class MicMixer : IDisposable
             old = _strips;
             _strips = next;
             _scratch = new float[AudioEngine.BlockFrames * AudioEngine.Channels];
+            PublishSnapshotUnderLock();
         }
 
         RecalculateLatency(next);
@@ -331,6 +339,7 @@ public sealed class MicMixer : IDisposable
             Array.Copy(_strips, next, _strips.Length);
             next[^1] = strip;
             _strips = next;
+            PublishSnapshotUnderLock();
         }
 
         RecalculateLatency(next);
@@ -366,8 +375,12 @@ public sealed class MicMixer : IDisposable
         }
 
         _mixerEnabled = mixerEnabled;
-        _stored.Clear();
-        foreach (var pair in loaded.Devices) _stored[pair.Key] = pair.Value;
+        lock (_gate)
+        {
+            _stored.Clear();
+            foreach (var pair in loaded.Devices) _stored[pair.Key] = pair.Value;
+            PublishSnapshotUnderLock();
+        }
 
         var strips = _strips;
         foreach (var strip in strips)
@@ -414,6 +427,7 @@ public sealed class MicMixer : IDisposable
         lock (_gate)
         {
             foreach (var pair in byId) _stored[pair.Key] = pair.Value;
+            PublishSnapshotUnderLock();
         }
 
         // After the batch, before the strips process in this same block: a preset that
@@ -424,21 +438,20 @@ public sealed class MicMixer : IDisposable
     /// <summary>
     /// Copy of the applied map for a caller on another thread (the HTTP read side and the
     /// debounced writer). Every attached device is present, neutral when it has no entry.
+    /// Lock-free: returns the latest published immutable snapshot.
     /// </summary>
-    public IReadOnlyDictionary<string, StripParameters> SnapshotStrips()
+    public IReadOnlyDictionary<string, StripParameters> SnapshotStrips() => _snapshot;
+
+    private void PublishSnapshotUnderLock()
     {
-        var copy = new Dictionary<string, StripParameters>(StringComparer.Ordinal);
-        lock (_gate)
+        var copy = new Dictionary<string, StripParameters>(_stored, StringComparer.Ordinal);
+        foreach (var strip in _strips)
         {
-            foreach (var pair in _stored) copy[pair.Key] = pair.Value;
-            foreach (var strip in _strips)
-            {
-                string id = strip.DeviceId ?? "";
-                if (!copy.ContainsKey(id)) copy[id] = StripParameters.Neutral;
-            }
+            string id = strip.DeviceId ?? "";
+            if (!copy.ContainsKey(id)) copy[id] = StripParameters.Neutral;
         }
 
-        return copy;
+        _snapshot = copy;
     }
 
     /// <summary>
@@ -448,7 +461,11 @@ public sealed class MicMixer : IDisposable
     public void ApplyAndPersist(string directory, string deviceId, StripParameters parameters)
     {
         parameters = parameters.Clamp();
-        _stored[deviceId ?? ""] = parameters;
+        lock (_gate)
+        {
+            _stored[deviceId ?? ""] = parameters;
+            PublishSnapshotUnderLock();
+        }
 
         var strip = Array.Find(_strips, s => string.Equals(s.DeviceId, deviceId, StringComparison.Ordinal));
         strip?.ApplyStripParameters(parameters);
@@ -456,7 +473,12 @@ public sealed class MicMixer : IDisposable
 
         try
         {
-            new MixerSettingsStore(directory).Save(_stored);
+            Dictionary<string, StripParameters> snapshotToSave;
+            lock (_gate)
+            {
+                snapshotToSave = new Dictionary<string, StripParameters>(_stored, StringComparer.Ordinal);
+            }
+            new MixerSettingsStore(directory).Save(snapshotToSave);
         }
         catch (Exception ex)
         {

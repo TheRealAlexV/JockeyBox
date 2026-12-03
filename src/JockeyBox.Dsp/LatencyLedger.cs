@@ -92,50 +92,38 @@ public sealed class LatencyLedger
 
 /// <summary>
 /// The alignment delay for one interleaved channel: a ring the render path reads and writes,
-/// holding up to <see cref="MaxFrames"/> frames of padding.
+/// preallocated at <see cref="MaxFrames"/> frames of padding.
 /// <para>
-/// Capacity is not fixed. <see cref="SetPadding"/> sizes the ring from the pad it is asked to
-/// apply, and that call runs on the settings/route path, never per block. <see cref="Process"/>
-/// only reads and writes the array it already has, so the render path never allocates. A pad
-/// change ramps over <see cref="FadeFrames"/> frames, so a device slides instead of stepping.
+/// Capacity is fixed at construction (<see cref="MaxFrames"/>). <see cref="SetPadding"/> only clamps
+/// and retargets the delay without growing or allocating, so changing pad on the audio thread is
+/// zero-alloc. A pad change ramps over <see cref="FadeFrames"/> frames, so a device slides instead of stepping.
 /// </para>
 /// <para>
-/// Past <see cref="MaxFrames"/> the pad is clamped and <see cref="Clamped"/> stays raised. That
-/// flag is the point: two sources further apart than the ceiling cannot be aligned, and the
-/// mix must say so rather than silently comb-filter.
+/// Past <see cref="MaxFrames"/> the pad is clamped and <see cref="Clamped"/> is raised; once a subsequent
+/// pad fits within <see cref="MaxFrames"/>, <see cref="Clamped"/> is cleared. That flag is the point: two
+/// sources further apart than the ceiling cannot be aligned, and the mix must say so rather than silently comb-filter.
 /// </para>
 /// </summary>
 public sealed class PadRing
 {
     /// <summary>
-    /// Hard ceiling on alignment padding, in frames, sized from the measured worst case rather
-    /// than a round number. Denoise 960 + limiter 240 + pitch tonal mean 554 = 1754 nominal;
-    /// with the pitch shifter's worst measured tonal down-shift (655) it is 1855; with its
-    /// white-noise down-shift (829) it is 2029, about 42 ms at 48 kHz. 4096 leaves 2067 frames
-    /// of headroom above that.
+    /// Hard ceiling on alignment padding, in frames (about 85.3 ms at 48 kHz).
     ///
-    /// The ceiling exists so a channel that needs aligning is padded, never left skewed: on
-    /// overrun the pad clamps and the guarantee fails silently. Raising it costs a few tens of
-    /// kilobytes per ring, and padding is only applied when two devices run different chains,
-    /// so identical chains pay nothing.
+    /// This bounds mic-to-mic skew across capture devices, including device latency (such as ASIO input buffers)
+    /// and the chain cross-product (e.g. denoise 960, limiter 240, pitch shift up to 829). Note that WASAPI capture
+    /// endpoints do not report device latency (DeviceLatencyFrames remains 0), so the device latency term is
+    /// unmeasured there.
     ///
-    /// The relationship is enforced by a test: PitchShiftTests composes all three stages and
-    /// fails if the worst case passes this number, so a future stage that pushes past it fails
-    /// a test instead of overrunning silently.
+    /// Sizing the ring to this ceiling at construction guarantees that alignment changes on the render thread never
+    /// allocate. Overrun clamps to MaxFrames and raises Clamped so diagnostics can report the skew deficit.
     /// </summary>
     public const int MaxFrames = 4096;
 
     /// <summary>A ramp covers 480 frames, so a pad change slides over 10 ms at 48 kHz.</summary>
     private const int FadeFrames = 480;
 
-    /// <summary>Headroom above the largest pad, so a small change needs no regrow.</summary>
-    private const int MarginFrames = 64;
-
-    /// <summary>Floor for the ring: the single-limiter case (240 frames) never regrows.</summary>
-    private const int MinFrames = 240;
-
     private readonly int _channels;
-    private float[] _ring;
+    private readonly float[] _ring;
     private int _write;
     private int _target;
     private float _current;
@@ -145,7 +133,7 @@ public sealed class PadRing
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
         _channels = channels;
-        _ring = new float[MinFrames * channels];
+        _ring = new float[MaxFrames * channels];
     }
 
     /// <summary>True when this ring delays at all; false means the buffer passes through untouched.</summary>
@@ -158,15 +146,14 @@ public sealed class PadRing
     public int CapacityFrames => _ring.Length / _channels;
 
     /// <summary>
-    /// True once a requested pad exceeded <see cref="MaxFrames"/> and was clamped. Read by the
+    /// True when the current requested pad exceeded <see cref="MaxFrames"/> and was clamped. Read by the
     /// diagnostics window: the mix is knowingly misaligned, never silently so.
     /// </summary>
     public bool Clamped { get; private set; }
 
     /// <summary>
-    /// Sets the pad, growing the ring to hold it. Call this from the settings or route path:
-    /// it may allocate. Above <see cref="MaxFrames"/> the pad is clamped and
-    /// <see cref="Clamped"/> is raised, so the caller can log it.
+    /// Sets the pad without allocating. Above <see cref="MaxFrames"/> the pad is clamped and
+    /// <see cref="Clamped"/> is raised; otherwise <see cref="Clamped"/> is cleared.
     /// </summary>
     public void SetPadding(int frames)
     {
@@ -175,9 +162,12 @@ public sealed class PadRing
             frames = MaxFrames;
             Clamped = true;
         }
+        else
+        {
+            Clamped = false;
+        }
 
         if (frames < 0) frames = 0;
-        if (frames > CapacityFrames) Grow(frames);
         if (frames == _target) return;
 
         _target = frames;
@@ -254,30 +244,5 @@ public sealed class PadRing
         _write = write;
         _current = current;
         _step = step;
-    }
-
-    /// <summary>
-    /// Re-lays the ring out at a larger size. The sample written <c>d</c> frames ago is moved to
-    /// the slot that is <c>d</c> frames behind the new write point, so a running pad keeps
-    /// reading real audio through the swap instead of a hole of zeros.
-    /// </summary>
-    private void Grow(int frames)
-    {
-        int size = Math.Min(MaxFrames, Math.Max(frames + MarginFrames, CapacityFrames * 2));
-        var next = new float[size * _channels];
-
-        int oldSize = CapacityFrames;
-        int keep = Math.Min(oldSize, size - 1);
-        for (int d = 1; d <= keep; d++)
-        {
-            int from = _write - d;
-            if (from < 0) from += oldSize;
-            int to = size - d;
-            for (int c = 0; c < _channels; c++)
-                next[to * _channels + c] = _ring[from * _channels + c];
-        }
-
-        _ring = next;
-        _write = 0;
     }
 }

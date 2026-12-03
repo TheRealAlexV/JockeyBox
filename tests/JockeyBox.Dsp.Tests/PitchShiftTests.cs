@@ -169,12 +169,15 @@ public class PitchShiftTests
     }
 
     [Fact]
-    public void Worst_case_strip_latency_stays_under_the_pad_ring_ceiling()
+    public void Three_stage_worst_case_chain_latency_fits_within_mic_skew_budget()
     {
-        // The real worst case is all three latency stages at once: denoise 960, limiter 240 and
-        // the pitch shifter's largest recorded down-shift. The pitch stage reports its tonal
-        // mean (554) as a constant; white-noise down-shift was measured at 829, and using the
-        // constant would hide 275 frames of the real cost. This test uses the recorded figure.
+        // Sizing justification for the pad ring ceiling, stated as the property the ceiling must hold:
+        // the worst three-stage chain (denoise 960 + limiter 240 + pitch white-noise down-shift 829 = 2029
+        // frames) plus the room reserved for device-latency skew must fit inside MaxFrames. The reserve is
+        // the budget the design promises ASIO/capture-device latency can consume; it is not fitted to the
+        // current chain measurement, so a stage that grows the chain fails this test.
+        const int DeviceSkewReserveFrames = 1024;
+        int chainBudget = PadRing.MaxFrames - DeviceSkewReserveFrames;
         var strip = new InterleavedMixerStrip(SampleRate, 2, BlockFrames,
             () => new FixedDenoiseEngine(480, 960));
         strip.Apply(StripParameters.Neutral with
@@ -184,15 +187,14 @@ public class PitchShiftTests
             PitchShift = new PitchShiftParameters(true, -12),
         });
 
-        int reported = strip.LatencyFrames; // 960 + 240 + 554
+        int reported = strip.LatencyFrames; // 960 + 240 + 554 = 1754
         int measuredWorst = reported
             - PitchShiftStage.MeanDownDelayFramesAt48k
-            + 829; // PitchShiftStage's recorded white-noise down-shift
-        int headroom = PadRing.MaxFrames - measuredWorst;
+            + 829; // PitchShiftStage's recorded white-noise down-shift: 1754 - 554 + 829 = 2029
 
-        Assert.True(headroom >= 0,
-            $"three-stage worst case {measuredWorst} frames ({reported} reported, pitch at 829) " +
-            $"leaves {headroom} of {PadRing.MaxFrames} frames of headroom");
+        Assert.True(measuredWorst <= chainBudget,
+            $"three-stage worst case chain latency {measuredWorst} frames exceeds the {chainBudget}-frame " +
+            $"chain budget ({PadRing.MaxFrames} ceiling less {DeviceSkewReserveFrames} reserved for device skew)");
     }
 
     [Fact]

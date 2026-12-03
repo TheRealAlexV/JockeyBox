@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using JockeyBox.Audio.Graph;
 using Xunit;
 
@@ -103,6 +104,91 @@ public sealed class MicMixerTests
         Assert.Equal(0f, recording[0], 5);
         Assert.Equal(0f, monitor[0], 5);
         Assert.Equal(0, mixer.Count);
+    }
+
+    [Fact]
+    public void SnapshotStrips_is_consistent_and_thread_safe_during_concurrent_writes()
+    {
+        var mixer = new MicMixer();
+        mixer.SetStrips(new[]
+        {
+            Strip("mic1", 0.1f),
+            Strip("mic2", 0.2f),
+            Strip("mic3", 0.3f),
+        });
+
+        var cts = new System.Threading.CancellationTokenSource();
+        cts.CancelAfter(TimeSpan.FromSeconds(1));
+
+        var writeExceptions = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        var readExceptions = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+
+        var writeThread = new System.Threading.Thread(() =>
+        {
+            int counter = 0;
+            while (!cts.IsCancellationRequested)
+            {
+                try
+                {
+                    counter++;
+                    double gain = counter % 2 == 0 ? 6.0 : -6.0;
+                    var update = new KeyValuePair<string, JockeyBox.Dsp.StripParameters>[]
+                    {
+                        new("mic1", JockeyBox.Dsp.StripParameters.Neutral with
+                        {
+                            Eq = JockeyBox.Dsp.EqParameters.Flat with { Gain31Db = gain }
+                        }),
+                        new("mic2", JockeyBox.Dsp.StripParameters.Neutral with
+                        {
+                            Eq = JockeyBox.Dsp.EqParameters.Flat with { Gain31Db = -gain }
+                        }),
+                    };
+                    mixer.ApplyAll(update);
+                }
+                catch (Exception ex)
+                {
+                    writeExceptions.Add(ex);
+                    break;
+                }
+            }
+        });
+
+        var readThread = new System.Threading.Thread(() =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                try
+                {
+                    var snapshot = mixer.SnapshotStrips();
+                    Assert.NotNull(snapshot);
+                    Assert.True(snapshot.ContainsKey("mic1"));
+                    Assert.True(snapshot.ContainsKey("mic2"));
+                    Assert.True(snapshot.ContainsKey("mic3"));
+
+                    // Verify each record is intact and never torn
+                    var p1 = snapshot["mic1"];
+                    var p2 = snapshot["mic2"];
+                    var p3 = snapshot["mic3"];
+                    Assert.True(p3.Eq.IsFlat, "mic3 is never written, so its snapshot value must stay neutral");
+                    Assert.True(p1.Eq.Gain31Db == -p2.Eq.Gain31Db,
+                        "mic1 and mic2 gains must stay opposite: a torn snapshot would mix two writes");
+                }
+                catch (Exception ex)
+                {
+                    readExceptions.Add(ex);
+                    break;
+                }
+            }
+        });
+
+        writeThread.Start();
+        readThread.Start();
+
+        writeThread.Join();
+        readThread.Join();
+
+        Assert.Empty(writeExceptions);
+        Assert.Empty(readExceptions);
     }
 
     private static MicStrip Strip(string id, float value, float volume = 1f, bool muted = false, bool monitor = false)
