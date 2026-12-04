@@ -228,6 +228,90 @@ public sealed class AecReferenceTests
         Assert.True(allocated <= 0, $"render path allocated {allocated} bytes over 100 blocks");
     }
 
+    /// <summary>
+    /// The reference is the program only. A microphone strip carrying a constant tone must
+    /// never appear in it: if the mic sum leaked in, a canceller would subtract the talker
+    /// from itself. No deck content, so any non-zero sample is the leak.
+    /// </summary>
+    [Fact]
+    public void Reference_never_carries_the_microphone_sum()
+    {
+        using var engine = new AudioEngine();
+        engine.OutputDelayMs = 0;
+        engine.Mics.SetStrips(new[]
+        {
+            new MicStrip("aec-mic-leak", new TestAudio.ConstantMic(0.25f)),
+        });
+
+        int reads = 0;
+        int nonZero = 0;
+        engine.StartOffline(
+            (buffer, frames) =>
+            {
+                var block = new float[Block * Channels];
+                if (!engine.Aec.TryRead(2 * Block, block)) return;
+                reads++;
+                foreach (float sample in block)
+                    if (sample != 0f) nonZero++;
+            },
+            seconds: 0.2);
+
+        while (engine.IsRunning) Thread.Sleep(1);
+
+        Assert.True(reads > 0, "the reference was never readable");
+        Assert.Equal(0, nonZero);
+    }
+
+    /// <summary>
+    /// The reference is composed after the output delay, not before it. One program impulse,
+    /// run once at 0 ms and once at 120 ms: the delayed case must land 120 ms (5760 frames)
+    /// later in what the canceller reads.
+    /// </summary>
+    [Fact]
+    public async System.Threading.Tasks.Task Reference_is_composed_after_the_output_delay()
+    {
+        const int delayMs = 120;
+        int plain = await ImpulseReferenceFrame(outputDelayMs: 0);
+        int delayed = await ImpulseReferenceFrame(outputDelayMs: delayMs);
+
+        Assert.True(plain >= 0, "no reference impulse at 0 ms");
+        Assert.True(delayed >= 0, "no reference impulse at 120 ms");
+        Assert.Equal(delayMs * Rate / 1000, delayed - plain);
+    }
+
+    private static async System.Threading.Tasks.Task<int> ImpulseReferenceFrame(int outputDelayMs)
+    {
+        const int programImpulse = 10 * Block;
+        string wav = WriteImpulseWav(programImpulse, 0.8f, seconds: 0.6);
+        try
+        {
+            using var engine = new AudioEngine();
+            engine.Fader.Snap(0.5, 0);
+            engine.OutputDelayMs = outputDelayMs;
+
+            await engine.DeckA.LoadAsync(wav);
+
+            var blocks = new List<float[]>();
+            var gate = new object();
+            engine.StartOffline(
+                (buffer, frames) =>
+                {
+                    var block = new float[Block * Channels];
+                    if (!engine.Aec.TryRead(2 * Block, block)) Array.Clear(block);
+                    lock (gate) blocks.Add(block);
+                },
+                seconds: 0.6);
+
+            while (engine.IsRunning) Thread.Sleep(1);
+
+            return FirstImpulse(blocks);
+        }
+        finally
+        {
+            File.Delete(wav);
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private static int FindImpulse(float[] block, int baseFrame, float floor = 0.1f)

@@ -52,7 +52,8 @@ public sealed class MixerApiRouter
 
     private readonly object _persistGate = new();
     private IReadOnlyDictionary<string, StripParameters>? _pending;
-    private bool _persistRunning;
+    private int _persistScheduled;
+    private volatile bool _persistDirty;
     private long _lastPersistTicks;
 
     public MixerApiRouter(
@@ -209,8 +210,11 @@ public sealed class MixerApiRouter
         }
 
         // One action: the render thread applies each field to the strip's live record at the
-        // top of the next block, then the applied record is what gets persisted.
-        _mixer.ApplyGuarded(endpointId!, writes, null, applied => PersistSoon(endpointId!, applied));
+        // top of the next block. Persistence is requested here, on the request thread, not from
+        // the apply callback: the writer snapshots the published map after the write lands, and
+        // the audio thread stays free of dictionary copies, locks and Task.Run.
+        _mixer.ApplyGuarded(endpointId!, writes, null, null);
+        RequestPersist();
 
         return Accepted(new { ok = true, queued = queued.Count, writes = queued, clamped });
     }
@@ -445,16 +449,8 @@ public sealed class MixerApiRouter
 
     /// <summary>
     /// Coalesces writes to at most one every <see cref="PersistIntervalMs"/>, with a trailing
-    /// flush so the last value of a slider drag is never lost. Runs off both the HTTP and the
-    /// render thread: the map handed over is already a copy.
+    /// flush so the last value of a slider drag is never lost.
     /// </summary>
-    private void PersistSoon(string deviceId, StripParameters parameters)
-    {
-        var map = new Dictionary<string, StripParameters>(_mixer.SnapshotStrips(), StringComparer.Ordinal);
-        map[deviceId] = parameters;
-        PersistSoon(map);
-    }
-
     private void PersistSoon(IReadOnlyList<KeyValuePair<string, StripParameters>> updates)
     {
         var map = new Dictionary<string, StripParameters>(_mixer.SnapshotStrips(), StringComparer.Ordinal);
@@ -462,13 +458,30 @@ public sealed class MixerApiRouter
         PersistSoon(map);
     }
 
+    /// <summary>
+    /// Wake-up for a write that landed on the render thread. Runs on the request thread, never
+    /// on the audio thread: it only marks the map dirty and starts the writer if it is idle. The
+    /// writer copies the published snapshot (which carries the applied record by then) itself.
+    /// </summary>
+    private void RequestPersist()
+    {
+        _persistDirty = true;
+        lock (_persistGate)
+        {
+            if (_persistScheduled != 0) return;
+            _persistScheduled = 1;
+        }
+
+        _ = System.Threading.Tasks.Task.Run(PersistLoopAsync);
+    }
+
     private void PersistSoon(IReadOnlyDictionary<string, StripParameters> map)
     {
         lock (_persistGate)
         {
             _pending = map;
-            if (_persistRunning) return;
-            _persistRunning = true;
+            if (_persistScheduled != 0) return;
+            _persistScheduled = 1;
         }
 
         _ = System.Threading.Tasks.Task.Run(PersistLoopAsync);
@@ -491,9 +504,27 @@ public sealed class MixerApiRouter
                 {
                     map = _pending;
                     _pending = null;
+                    if (map == null && _persistDirty)
+                    {
+                        // Built here, on the writer, so the render thread that flagged it does
+                        // no dictionary copy and allocates nothing.
+                        map = _mixer.SnapshotStrips();
+                        _persistDirty = false;
+                    }
+
                     if (map == null)
                     {
-                        _persistRunning = false;
+                        Interlocked.Exchange(ref _persistScheduled, 0);
+
+                        // Re-check after clearing: a render-thread RequestPersist stores
+                        // _persistDirty before its exchange, so either it sees 0 and starts a
+                        // fresh loop, or this sees the dirty flag and keeps going.
+                        if (_persistDirty &&
+                            Interlocked.CompareExchange(ref _persistScheduled, 1, 0) == 0)
+                        {
+                            continue;
+                        }
+
                         return;
                     }
                 }
@@ -512,7 +543,7 @@ public sealed class MixerApiRouter
         }
         catch (Exception ex)
         {
-            lock (_persistGate) _persistRunning = false;
+            Interlocked.Exchange(ref _persistScheduled, 0);
             Warn($"mixer settings writer stopped: {ex.Message}");
         }
     }

@@ -37,7 +37,11 @@ public sealed record ParamDef(
 public static class StripCatalogue
 {
     /// <summary>Every parameter, in advertised order. Ids are unique.</summary>
-    public static IReadOnlyList<ParamDef> All { get; } = Build();
+    public static IReadOnlyList<ParamDef> All => Definitions;
+
+    // Iterated by index: the guarded-write path resolves a parameter on the audio thread, and
+    // enumerating through the interface boxes an enumerator per lookup.
+    private static readonly ParamDef[] Definitions = Build();
 
     /// <summary>
     /// Resolve one id. <c>eq.band3.gain</c> is accepted as an alias of <c>eq.band3</c>:
@@ -48,18 +52,20 @@ public static class StripCatalogue
     {
         if (string.IsNullOrEmpty(id)) return null;
 
-        foreach (ParamDef def in All)
+        ParamDef[] all = Definitions;
+        for (int i = 0; i < all.Length; i++)
         {
-            if (string.Equals(def.Name, id, System.StringComparison.OrdinalIgnoreCase)) return def;
+            if (string.Equals(all[i].Name, id, System.StringComparison.OrdinalIgnoreCase)) return all[i];
         }
 
         const string GainSuffix = ".gain";
         if (id.EndsWith(GainSuffix, System.StringComparison.OrdinalIgnoreCase))
         {
             string shortName = id[..^GainSuffix.Length];
-            foreach (ParamDef def in All)
+            for (int i = 0; i < all.Length; i++)
             {
-                if (string.Equals(def.Name, shortName, System.StringComparison.OrdinalIgnoreCase)) return def;
+                if (string.Equals(all[i].Name, shortName, System.StringComparison.OrdinalIgnoreCase))
+                    return all[i];
             }
         }
 

@@ -21,6 +21,7 @@ public sealed class MicCoachService : IDisposable
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, StripAnalysis> _analyses = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _faultLogged = new(StringComparer.Ordinal);
     private readonly int _sampleRate;
     private readonly int _channels;
     private readonly int _blockFrames;
@@ -51,6 +52,12 @@ public sealed class MicCoachService : IDisposable
     }
 
     /// <summary>
+    /// Test seam: builds the per-device state. Null uses the real <see cref="StripAnalysis"/>.
+    /// A substituted one is how a test presents a strip whose meters throw.
+    /// </summary>
+    internal Func<string, StripAnalysis>? AnalysisFactory { get; set; }
+
+    /// <summary>
     /// Returns the tap for <paramref name="deviceId"/>, creating its state on first use. The
     /// same device keeps the same <see cref="StripAnalysis"/> (and so its history) across a
     /// strip rebuild.
@@ -62,7 +69,9 @@ public sealed class MicCoachService : IDisposable
         {
             if (!_analyses.TryGetValue(id, out StripAnalysis? analysis))
             {
-                analysis = new StripAnalysis(_sampleRate, _channels, stage, _blockFrames);
+                analysis = AnalysisFactory != null
+                    ? AnalysisFactory(id)
+                    : new StripAnalysis(_sampleRate, _channels, stage, _blockFrames);
                 _analyses[id] = analysis;
             }
             else if (stage != null)
@@ -136,22 +145,41 @@ public sealed class MicCoachService : IDisposable
     {
         while (_running)
         {
-            try
+            // The gate only serialises configuration and reader access; the audio thread
+            // never takes it, so draining here cannot block a render block.
+            lock (_gate)
             {
-                // The gate only serialises configuration and reader access; the audio thread
-                // never takes it, so draining here cannot block a render block.
-                lock (_gate)
+                foreach (var pair in _analyses)
                 {
-                    foreach (StripAnalysis analysis in _analyses.Values) analysis.Drain();
+                    StripAnalysis analysis = pair.Value;
+                    try
+                    {
+                        analysis.Drain();
+                        if (analysis.Faults != 0) LogFaultOnceUnderLock(pair.Key, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        // One strip's failure must not stop the strips after it: each gets its
+                        // own pass, and Drain has already advanced past the poisoned block.
+                        LogFaultOnceUnderLock(pair.Key, ex);
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("mic coach analysis failed", ex);
             }
 
             Thread.Sleep(20);
         }
+    }
+
+    /// <summary>One line per strip, ever: a meter that throws every block must not flood the
+    /// log 50 times a second. Caller holds <see cref="_gate"/>.</summary>
+    private void LogFaultOnceUnderLock(string deviceId, Exception? ex)
+    {
+        if (!_faultLogged.Add(deviceId)) return;
+        Log.Error(
+            ex == null
+                ? $"mic coach: '{deviceId}' meters threw; dropped the poisoned block"
+                : $"mic coach: '{deviceId}' analysis failed; dropped the strip's blocks",
+            ex);
     }
 
     /// <summary>

@@ -166,7 +166,7 @@ public sealed class MixerStrip : IDisposable
     /// </summary>
     public bool IsPassthrough =>
         _current.MasterBypass ||
-        (_gain.Bypass &&
+        ((_gain.Bypass || _gain.IsNeutral) &&
          (_denoise.Bypass || _denoise.IsNeutral) &&
          (_highPass.Bypass || _highPass.IsNeutral) &&
          (_lowPass.Bypass || _lowPass.IsNeutral) &&
@@ -198,7 +198,9 @@ public sealed class MixerStrip : IDisposable
         bool bypassAll = p.MasterBypass;
 
         _gain.GainDb = p.InputGainDb;
-        _gain.Bypass = bypassAll || p.InputGainDb == 0;
+        // Only master bypass cuts the gain stage. A 0 dB knob must ramp to unity through the
+        // smoother: bypassing it jumps straight from a partially ramped value to 1.0.
+        _gain.Bypass = bypassAll;
 
         _denoise.Apply(p.Noise);
         _denoise.Bypass = bypassAll || p.Noise.IsNeutral;
@@ -300,6 +302,7 @@ public sealed class MixerStrip : IDisposable
     /// <summary>Clears every filter and envelope state, limiter lookahead included.</summary>
     public void Reset()
     {
+        _gain.Reset();
         _denoise.Reset();
         _highPass.Reset();
         _lowPass.Reset();

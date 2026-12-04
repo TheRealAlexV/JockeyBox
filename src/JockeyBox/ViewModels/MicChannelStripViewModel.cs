@@ -71,7 +71,14 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
     /// </summary>
     private const double HotMomentaryLufs = -9.0;
 
+    /// <summary>Snapshot age past which the readout is marked stale rather than live.</summary>
+    internal const long StaleAfterMs = 2_000;
+
     private long _analysisVersion = -1;
+
+    /// <summary>True when the shown snapshot is older than <see cref="StaleAfterMs"/>: the
+    /// numbers are the last known values, not a live reading.</summary>
+    [ObservableProperty] private bool _isAnalysisStale;
 
     /// <summary>400 ms loudness, one decimal, or "n/a" until the analysis has a block.</summary>
     [ObservableProperty] private string _momentaryText = LoudnessFormat.Missing;
@@ -101,6 +108,7 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
     {
         if (analysis is not { } snapshot)
         {
+            IsAnalysisStale = false;
             if (_analysisVersion == -1) return;
             _analysisVersion = -1;
             MomentaryText = ShortTermText = TruePeakText = LoudnessFormat.Missing;
@@ -108,6 +116,16 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
             AnalysisTip = "No measurement yet: this strip has not processed a block.";
             return;
         }
+
+        // A frozen snapshot is not a live reading. The version dedupe below would otherwise
+        // keep painting the last numbers as if they were current, which is exactly what a
+        // stopped analysis thread looks like.
+        bool stale = Environment.TickCount64 - snapshot.TimestampMs > StaleAfterMs;
+        if (stale && !IsAnalysisStale)
+        {
+            AnalysisTip = $"No fresh analysis for over {StaleAfterMs / 1000} s: this reading is not live.\n" + AnalysisTip;
+        }
+        IsAnalysisStale = stale;
 
         if (snapshot.Version == _analysisVersion) return;
         _analysisVersion = snapshot.Version;

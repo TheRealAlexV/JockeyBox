@@ -34,11 +34,12 @@ public readonly record struct AcceptResult(
     AcceptStatus Status,
     StripParameters Parameters,
     IReadOnlyList<FieldChange> Applied,
-    IReadOnlyList<FieldChange> Skipped)
+    IReadOnlyList<FieldChange> Skipped,
+    string Message = "")
 {
-    public static AcceptResult NotLive(string proposalId) => new(
+    public static AcceptResult NotLive(string proposalId, string message = "") => new(
         proposalId, AcceptStatus.NotLive, default,
-        Array.Empty<FieldChange>(), Array.Empty<FieldChange>());
+        Array.Empty<FieldChange>(), Array.Empty<FieldChange>(), message);
 }
 
 /// <summary>
@@ -86,6 +87,7 @@ public sealed class ProposalEngine
     private readonly MicMixer _mixer;
     private readonly CoachSettings _settings;
     private readonly Func<long> _clock;
+    private readonly Func<bool>? _isEngineRunning;
     private readonly object _lock = new();
 
     // Keyed by "deviceId|kind", so a new proposal of a kind replaces the live one.
@@ -98,13 +100,19 @@ public sealed class ProposalEngine
     /// <summary>
     /// Builds the engine over <paramref name="mixer"/> (the guarded write target) with the
     /// spec defaults. <paramref name="clock"/> is injectable so expiry and rate-limit tests do
-    /// not sleep.
+    /// not sleep. <paramref name="isEngineRunning"/> tells <see cref="Accept"/> whether the
+    /// render queue will ever drain; null means "assume it will" (headless tests).
     /// </summary>
-    public ProposalEngine(MicMixer mixer, CoachSettings? settings = null, Func<long>? clock = null)
+    public ProposalEngine(
+        MicMixer mixer,
+        CoachSettings? settings = null,
+        Func<long>? clock = null,
+        Func<bool>? isEngineRunning = null)
     {
         _mixer = mixer ?? throw new ArgumentNullException(nameof(mixer));
         _settings = settings ?? CoachSettings.Default;
         _clock = clock ?? (() => Environment.TickCount64);
+        _isEngineRunning = isEngineRunning;
     }
 
     /// <summary>The policy numbers in force.</summary>
@@ -164,8 +172,11 @@ public sealed class ProposalEngine
 
     /// <summary>
     /// Accept a live proposal. Queues exactly one guarded write and completes when the render
-    /// queue has applied (or skipped) it. Call from the UI thread. The proposal is removed
-    /// before the write is queued, so it cannot be accepted twice.
+    /// queue has applied (or skipped) it. Call from the UI thread. The proposal is removed when
+    /// the write is queued, so it cannot be accepted twice; a refusal (engine stopped, strip
+    /// gone, unknown setting) returns <see cref="AcceptStatus.NotLive"/> with a message and
+    /// leaves it live. The task always completes: the mixer resolves it even when the apply
+    /// throws.
     /// </summary>
     public Task<AcceptResult> Accept(string proposalId)
     {
@@ -173,16 +184,47 @@ public sealed class ProposalEngine
         lock (_lock)
         {
             string? key = FindKeyLocked(proposalId);
-            if (key != null)
-            {
-                proposal = _live[key];
-                _live.Remove(key);
-            }
+            proposal = key == null ? null : _live[key];
         }
 
         if (proposal == null)
         {
             return Task.FromResult(AcceptResult.NotLive(proposalId));
+        }
+
+        // The render queue is the only thing that completes the task below, and it only
+        // drains while the engine is rendering. Refuse up front rather than leave the card
+        // busy forever with no output device.
+        if (_isEngineRunning != null && !_isEngineRunning())
+        {
+            return Task.FromResult(AcceptResult.NotLive(
+                proposalId,
+                "The mixer is not running, so nothing was applied. Start playback and try again."));
+        }
+
+        if (!_mixer.SnapshotStrips().ContainsKey(proposal.DeviceId))
+        {
+            return Task.FromResult(AcceptResult.NotLive(
+                proposalId,
+                "That microphone is no longer attached, so nothing was applied."));
+        }
+
+        for (int i = 0; i < proposal.Changes.Count; i++)
+        {
+            if (StripCatalogue.Find(proposal.Changes[i].Param) == null)
+            {
+                return Task.FromResult(AcceptResult.NotLive(
+                    proposalId,
+                    $"This build has no '{proposal.Changes[i].Param}' setting, so nothing was applied."));
+            }
+        }
+
+        // Only now is the proposal consumed: a refusal above leaves it on the card.
+        lock (_lock)
+        {
+            string? key = FindKeyLocked(proposalId);
+            if (key == null) return Task.FromResult(AcceptResult.NotLive(proposalId));
+            _live.Remove(key);
         }
 
         IReadOnlyList<FieldChange> changes = proposal.Changes;

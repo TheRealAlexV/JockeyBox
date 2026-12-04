@@ -37,7 +37,10 @@ public partial class MainViewModel
         if (mics == null) return null;
         if (_coachEngine == null)
         {
-            _coachEngine = new ProposalEngine(mics);
+            _coachEngine = new ProposalEngine(
+                mics,
+                isEngineRunning: () => _transport?.Engine?.IsRunning ?? false);
+
             _coach = new CoachCardViewModel(_coachEngine);
 
             // The card's DataContext is bound to this property, and the panel is built

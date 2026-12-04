@@ -30,7 +30,7 @@ namespace JockeyBox.Dsp.Analysis;
 /// <see cref="StripAnalysis"/> from that point.
 /// </para>
 /// </summary>
-public sealed class StripAnalysis
+public class StripAnalysis
 {
     private const int NoiseFrameMs = 50;
     private const int NoiseWindowFrames = 160;   // 8 s of 50 ms frames
@@ -65,6 +65,7 @@ public sealed class StripAnalysis
     private long _writeBlock;
     private long _readBlock;
     private long _droppedBlocks;
+    private long _faults;
 
     private readonly double[] _noiseFrames = new double[NoiseWindowFrames];
     private readonly double[] _noiseScratch = new double[NoiseWindowFrames];
@@ -213,6 +214,9 @@ public sealed class StripAnalysis
     /// <summary>
     /// Feeds up to <paramref name="maxBlocks"/> written blocks through the meters and publishes
     /// the result. Analysis thread only, single consumer; it never runs on the audio thread.
+    /// A block whose <see cref="Process"/> throws is dropped: the ring head is advanced in a
+    /// finally, so the same poisoned block is never retried and the strips drained next still
+    /// see fresh data. <see cref="Faults"/> counts the drops for the owner's once-per-strip log.
     /// </summary>
     public int Drain(int maxBlocks = int.MaxValue)
     {
@@ -222,20 +226,36 @@ public sealed class StripAnalysis
         while (read < write && processed < maxBlocks)
         {
             int slot = (int)(read % _ringBlocks);
-            Process(_ring.AsSpan(slot * _blockSamples, _blockSamples), _channels);
-            read++;
-            Volatile.Write(ref _readBlock, read);
-            processed++;
+            try
+            {
+                Process(_ring.AsSpan(slot * _blockSamples, _blockSamples), _channels);
+            }
+            catch
+            {
+                // A deterministic fault in this strip must not stop the ones after it, and the
+                // block must be consumed rather than retried at 50 Hz for the session.
+                Interlocked.Increment(ref _faults);
+            }
+            finally
+            {
+                read++;
+                Volatile.Write(ref _readBlock, read);
+                processed++;
+            }
         }
 
         return processed;
     }
 
+    /// <summary>Blocks this strip's drain dropped because <see cref="Process"/> threw.</summary>
+    public long Faults => Interlocked.Read(ref _faults);
+
     /// <summary>
     /// Feeds one interleaved block through the meters. Allocates nothing and takes no lock.
-    /// Call from the analysis thread only; one writer at a time.
+    /// Call from the analysis thread only; one writer at a time. Overridable so a test can
+    /// present a strip whose meter throws, which is the failure the drain must survive.
     /// </summary>
-    public void Process(ReadOnlySpan<float> interleaved, int channels)
+    public virtual void Process(ReadOnlySpan<float> interleaved, int channels)
     {
         if (channels != _channels)
         {
