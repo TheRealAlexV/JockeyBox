@@ -141,8 +141,14 @@ echo "build: exe host ok - entry point stamped at $STAMP_OFF of $HOST_SIZE host 
 
 # Provenance for scripts/deploy-portable.sh: dist/ is never cleaned and the
 # manifest lists names, not hashes, so an older or hand-published exe sitting in
-# dist/portable would pass preflight. Record which exe this run verified.
-md5sum "$OUT/JockeyBox.exe" | cut -d' ' -f1 > "$ROOT/dist/.exe-verified"
+# dist/portable would pass preflight. Record which exe this run verified, and the
+# commit it was built from, so deploy can refuse a stale artifact without trusting
+# the version resource. The md5 stays on line 1 for older readers; a file with no
+# commit line reads as "unknown", never as valid.
+{
+  md5sum "$OUT/JockeyBox.exe" | cut -d' ' -f1
+  echo "commit $(git -C "$ROOT" --no-pager rev-parse HEAD)"
+} > "$ROOT/dist/.exe-verified"
 
 # The publish step prints no MSBuild summary today; fold one in only if a future
 # SDK adds it, so its warnings cannot slip past the gate.

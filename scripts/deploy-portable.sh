@@ -15,6 +15,12 @@
 # the directory holds a file the manifest does not list. A short payload is a hard
 # failure, never a warning.
 #
+# The third thing md5 and the manifest cannot tell you is *which commit* built the
+# exe. The SDK stamps that commit into ProductVersion (2.2.0-m1+82f5685b...);
+# a gate below compares it with HEAD and refuses to copy when they differ, when the
+# tree is dirty, or when the version cannot be read at all. Stale is a refusal, not
+# a warning.
+#
 # Additive only: never deletes in the target, no rsync --delete. The install keeps
 # its *.bak-* exe history, JockeyBox-win-Setup.exe, logs and data/ untouched.
 #
@@ -26,7 +32,8 @@
 #                                            rewrite the payload manifest from
 #                                            dist/portable, deploy nothing
 #
-# Exit: 0 ok, 1 bad argument / app running / manifest mismatch / verification failure.
+# Exit: 0 ok, 1 bad argument / stale or unidentifiable artifact / app running /
+#       manifest mismatch / verification failure.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,7 +48,7 @@ while [ $# -gt 0 ]; do
     --dry-run|-n) DRY=1; shift ;;
     --write-manifest) WRITE_MANIFEST=1; shift ;;
     --target)     TARGET="${2:?--target needs a directory}"; shift 2 ;;
-    -h|--help)    sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)    sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)            echo "deploy-portable: unknown argument: $1" >&2; echo "try --help" >&2; exit 1 ;;
   esac
 done
@@ -56,7 +63,7 @@ done
 # whose entry point it verified, so compare before copying anything.
 VERIFIED="$ROOT/dist/.exe-verified"
 if [ -f "$VERIFIED" ]; then
-  WANT_MD5="$(tr -d '[:space:]' < "$VERIFIED")"
+  WANT_MD5="$(head -n 1 "$VERIFIED" | tr -d '[:space:]')"
   SRC_MD5="$(md5sum "$SRC/JockeyBox.exe" | cut -d' ' -f1)"
   if [ "$WANT_MD5" != "$SRC_MD5" ]; then
     echo "deploy-portable: $SRC/JockeyBox.exe is not the exe build/build.sh verified" >&2
@@ -69,6 +76,127 @@ if [ -f "$VERIFIED" ]; then
 else
   echo "deploy-portable: WARNING - no $VERIFIED; cannot prove this exe is the verified build" >&2
 fi
+
+# Provenance: the exe must have been compiled from the commit being deployed.
+# The gates above prove the artifact is intact and is the one build/build.sh
+# checked; none of them proves *which commit* built it. dist/ is never cleaned, so
+# an exe from an older commit has a size, a payload, and a green .exe-verified once
+# that older build was the verified one - exactly the 3552b36 artifact found before
+# 82f5685 was deployed. The SDK stamps HEAD into ProductVersion, and build.sh also
+# records the commit beside the md5 in .exe-verified. Both are compared with HEAD.
+# Fail closed throughout: a version that cannot be read is not a pass, and a
+# missing commit line in .exe-verified is "unknown", never "matches".
+exe_product_version() {
+  python3 - "$1" <<'PY' 2>/dev/null
+import struct
+import sys
+
+# The exe's own ProductVersion, e.g. 2.2.0-m1+82f5685b1d19...
+# A single-file host also carries the .NET runtime's version resource, so the
+# resource is selected by ProductName == JockeyBox, not by being first. Prints
+# nothing and exits non-zero when it cannot be read.
+try:
+    data = open(sys.argv[1], 'rb').read()
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    if data[pe:pe + 4] != b'PE\0\0':
+        raise ValueError('not a PE file')
+    nsects = struct.unpack_from('<H', data, pe + 6)[0]
+    opt_size = struct.unpack_from('<H', data, pe + 20)[0]
+    table = pe + 24 + opt_size
+    rsrc = None
+    for i in range(nsects):
+        name, _vsize, _va, rsize, rptr = struct.unpack_from('<8sIIII', data, table + i * 40)
+        if name.rstrip(b'\0') == b'.rsrc':
+            rsrc = data[rptr:rptr + rsize]
+    if rsrc is None:
+        raise ValueError('no .rsrc section')
+except Exception:
+    sys.exit(1)
+
+
+def text_at(offset, limit=120):
+    s = rsrc[offset:offset + limit].decode('utf-16-le', 'replace').lstrip('\0')
+    out = []
+    for ch in s:
+        if ch == '\0' or not (' ' <= ch <= '~'):
+            break
+        out.append(ch)
+    return ''.join(out)
+
+
+def find_key(key, start=0):
+    return rsrc.find(key.encode('utf-16-le') + b'\0\0', start)
+
+
+pos, found = 0, ''
+while True:
+    i = find_key('ProductName', pos)
+    if i < 0:
+        break
+    pos = i + 1
+    if text_at(i + len('ProductName'.encode('utf-16-le')) + 2) != 'JockeyBox':
+        continue
+    j = find_key('ProductVersion', i)
+    if j >= 0:
+        found = text_at(j + len('ProductVersion'.encode('utf-16-le')) + 2)
+    break
+print(found)
+PY
+}
+
+HEAD_SHA="$(git -C "$ROOT" --no-pager rev-parse HEAD 2>/dev/null)" || HEAD_SHA=""
+if [ -z "$HEAD_SHA" ]; then
+  echo "deploy-portable: cannot resolve HEAD at $ROOT - refusing to deploy an artifact of unknown provenance" >&2
+  echo "deploy-portable: run this from a git checkout of JockeyBox" >&2
+  exit 1
+fi
+
+# An uncommitted change cannot be in the exe, so a dirty tree means this deploy
+# cannot match what the exe was built from.
+DIRTY="$(git -C "$ROOT" --no-pager status --porcelain 2>/dev/null)" || DIRTY="?"
+if [ -n "$DIRTY" ]; then
+  echo "deploy-portable: working tree at $ROOT is not clean - uncommitted changes are not in $SRC/JockeyBox.exe" >&2
+  printf '%s\n' "$DIRTY" | sed -n '1,10p' | sed 's/^/deploy-portable:   /' >&2
+  echo "deploy-portable: commit or stash them, then rebuild with build/build.sh" >&2
+  exit 1
+fi
+
+# refuse_other_commit SOURCE SHA [VERSION]: the artifact belongs to another commit.
+refuse_other_commit() {
+  echo "deploy-portable: $SRC/JockeyBox.exe was built from ${2:0:7}, not the commit being deployed (${HEAD_SHA:0:7})" >&2
+  if [ -n "${3:-}" ]; then
+    echo "deploy-portable:   $1 ${3}" >&2
+  else
+    echo "deploy-portable:   $1 ${2}" >&2
+  fi
+  echo "deploy-portable:   HEAD ${HEAD_SHA}" >&2
+  echo "deploy-portable: rebuild with build/build.sh so the exe being shipped matches the commit being deployed" >&2
+  exit 1
+}
+
+MARKER_SHA="$(sed -n 's/^commit[[:space:]]\{1,\}//p' "$VERIFIED" 2>/dev/null | head -n 1)" || MARKER_SHA=""
+VERSION="$(exe_product_version "$SRC/JockeyBox.exe")" || VERSION=""
+if [ -z "$VERSION" ]; then
+  echo "deploy-portable: cannot read ProductVersion from $SRC/JockeyBox.exe - refusing to deploy an exe whose build commit is unknown" >&2
+  echo "deploy-portable: rebuild with build/build.sh" >&2
+  exit 1
+fi
+VERSION_SHA="${VERSION##*+}"
+if [ "$VERSION_SHA" = "$VERSION" ] || [ "${#VERSION_SHA}" -lt 7 ]; then
+  echo "deploy-portable: $SRC/JockeyBox.exe ProductVersion '$VERSION' carries no commit sha - refusing to deploy an unidentifiable exe" >&2
+  echo "deploy-portable: rebuild with build/build.sh" >&2
+  exit 1
+fi
+if [ -n "$MARKER_SHA" ]; then
+  case "$HEAD_SHA" in
+    "$MARKER_SHA"*) ;;
+    *) refuse_other_commit "dist/.exe-verified commit" "$MARKER_SHA" "" ;;
+  esac
+fi
+case "$HEAD_SHA" in
+  "$VERSION_SHA"*) echo "deploy-portable: exe ProductVersion $VERSION is commit ${HEAD_SHA:0:7} = HEAD" ;;
+  *) refuse_other_commit "ProductVersion" "$VERSION_SHA" "$VERSION" ;;
+esac
 
 # Temp files are cleaned on every exit path, including a refusal.
 TMP_LIST=""; TMP_WANT=""; TMP_HAVE=""; TMP_NEW=""
