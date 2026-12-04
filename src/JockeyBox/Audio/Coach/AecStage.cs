@@ -56,7 +56,7 @@ public sealed class AecStage : IDisposable
     private readonly AecReference _reference;
     private readonly int _blockFrames;
     private readonly int _channels;
-    private readonly int _lookbackFrames;
+    private int _lookbackFrames;
     private readonly float[] _far;
     private readonly float[][] _mono;
     private readonly float[][] _farMono;
@@ -106,6 +106,23 @@ public sealed class AecStage : IDisposable
 
     /// <summary>The far-end read distance this stage uses, in frames.</summary>
     public int LookbackFrames => _lookbackFrames;
+
+    /// <summary>
+    /// Retunes the far read when the capture device reports a different latency, such as an
+    /// ASIO interface reopened with a new buffer. The constructor fixes the lookback, so
+    /// without this a reopen keeps the old distance and the canceller works against the wrong
+    /// far frame for the rest of its life. Runs on the route/settings thread; takes the same
+    /// gate as <see cref="Process"/>, which reads the field under it.
+    /// </summary>
+    public void UpdateDeviceLatency(int deviceLatencyFrames)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            int requested = Math.Max(0, deviceLatencyFrames) + AcousticEstimateFrames;
+            _lookbackFrames = Math.Max(_reference.BlockFrames, requested);
+        }
+    }
 
     /// <summary>
     /// Turn the canceller on or off. Creating handles happens here, on the
@@ -170,7 +187,13 @@ public sealed class AecStage : IDisposable
                 }
 
                 AecNative.SetFar(handles[c], far);
-                AecNative.Process(handles[c], mic);
+                if (!AecNative.Process(handles[c], mic))
+                {
+                    // The native call threw: stop charging the 430-frame delay and say why
+                    // once, rather than silently bypassing for the rest of the session.
+                    Fail("jbaec_process threw; canceller bypassed");
+                    return;
+                }
 
                 for (int i = 0; i < frames; i++)
                     buffer[offset + i * _channels + c] = mic[i];

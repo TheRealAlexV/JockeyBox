@@ -384,7 +384,7 @@ public sealed class DualDeckTransport : IDisposable
     private void LogMicRoute(IReadOnlyList<MicStrip> strips)
     {
         string signature = string.Join("|", strips.Select(s =>
-            $"{s.DeviceId}:{s.Volume:0.000}:{s.Muted}:{s.Monitor}:{s.IsOpen}"));
+            $"{s.DeviceId}:{s.Volume:0.000}:{s.Muted}:{s.Monitor}:{s.IsOpen}:{s.AecEnabled}"));
         if (string.Equals(signature, _appliedMicLog, StringComparison.Ordinal)) return;
         _appliedMicLog = signature;
 

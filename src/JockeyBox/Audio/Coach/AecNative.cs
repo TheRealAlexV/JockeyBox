@@ -98,9 +98,19 @@ internal static class AecNative
         try { jbaec_set_far(handle, far); } catch { /* a dead handle must not take the block down */ }
     }
 
-    internal static void Process(IntPtr handle, float[] nearInOut)
+    internal static bool Process(IntPtr handle, float[] nearInOut)
     {
-        try { jbaec_process(handle, nearInOut); } catch { /* leave the mic block untouched */ }
+        try
+        {
+            jbaec_process(handle, nearInOut);
+            return true;
+        }
+        catch
+        {
+            // A dead handle must not take the block down. Report the failure once so the
+            // caller can bypass the stage and stop charging its 430-frame delay.
+            return false;
+        }
     }
 
     internal static void Destroy(IntPtr handle)
