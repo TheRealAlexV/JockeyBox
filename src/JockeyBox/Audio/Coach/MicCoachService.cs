@@ -29,6 +29,8 @@ public sealed class MicCoachService : IDisposable
     private Thread? _worker;
     private volatile bool _running;
     private bool _started;
+    private bool _workerStarted;
+    private bool _disposed;
 
     /// <summary>Builds the service for the engine's rate, channel count and block size.</summary>
     public MicCoachService(int sampleRate, int channels, int blockFrames = 480)
@@ -139,6 +141,7 @@ public sealed class MicCoachService : IDisposable
             Priority = ThreadPriority.BelowNormal,
         };
         _worker.Start();
+        _workerStarted = true;
     }
 
     private void WorkerLoop()
@@ -197,8 +200,25 @@ public sealed class MicCoachService : IDisposable
     /// </summary>
     public void Dispose()
     {
-        _running = false;
-        _worker?.Join(500);
-        _worker = null;
+        Thread? worker;
+        bool started;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _running = false;
+            worker = _worker;
+            started = _workerStarted;
+            _worker = null;
+        }
+
+        // Join only a thread that actually reached Start(): an unstarted Thread has no state to
+        // wait for and Join throws ThreadStateException. Join outside _gate because the worker
+        // takes _gate on every pass, so holding it here would deadlock the shutdown. A second
+        // Dispose sees _disposed and returns without touching the worker again.
+        if (worker != null && started)
+        {
+            worker.Join();
+        }
     }
 }
