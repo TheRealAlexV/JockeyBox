@@ -408,7 +408,9 @@ public sealed partial class CoachCardViewModel : ObservableObject
                        $"({Labels(result.Skipped)}).";
 
             default:
-                return "That suggestion expired before the click. Nothing was changed.";
+                return result.Message.Length > 0
+                    ? result.Message
+                    : "That suggestion expired before the click. Nothing was changed.";
         }
     }
 

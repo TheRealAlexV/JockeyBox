@@ -317,6 +317,34 @@ public sealed class ProposalEngineTests
         mixer.Dispose();
     }
 
+    [Fact]
+    public async Task Accept_while_the_engine_is_stopped_completes_instead_of_hanging()
+    {
+        var mixer = new MicMixer();
+        mixer.SetStrips(new[] { new MicStrip(Device, new TestAudio.ConstantMic(0.1f)) });
+        mixer.MixerEnabled = true;
+        mixer.Commands.Drain();
+
+        // No render loop: nothing will ever drain the queued write.
+        var engine = new ProposalEngine(mixer, isEngineRunning: () => false);
+
+        engine.Tick(Device, Snap(shortTerm: -28));
+        MixProposal proposal = engine.LiveProposals(Device).Single();
+
+        Task<AcceptResult> task = engine.Accept(proposal.Id);
+
+        Task finished = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(2)));
+        Assert.Same(task, finished); // pre-fix the delay wins: the TCS never completes
+
+        AcceptResult result = await task;
+        Assert.Equal(AcceptStatus.NotLive, result.Status);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+
+        // A refusal must not consume the proposal.
+        Assert.Single(engine.LiveProposals(Device));
+        mixer.Dispose();
+    }
+
     private static FieldChange Single(MixProposal proposal) =>
         Assert.Single(proposal.Changes);
 
