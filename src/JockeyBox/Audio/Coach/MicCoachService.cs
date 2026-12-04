@@ -145,25 +145,34 @@ public sealed class MicCoachService : IDisposable
     {
         while (_running)
         {
-            // The gate only serialises configuration and reader access; the audio thread
-            // never takes it, so draining here cannot block a render block.
-            lock (_gate)
+            try
             {
-                foreach (var pair in _analyses)
+                // The gate only serialises configuration and reader access; the audio thread
+                // never takes it, so draining here cannot block a render block.
+                lock (_gate)
                 {
-                    StripAnalysis analysis = pair.Value;
-                    try
+                    foreach (var pair in _analyses)
                     {
-                        analysis.Drain();
-                        if (analysis.Faults != 0) LogFaultOnceUnderLock(pair.Key, null);
-                    }
-                    catch (Exception ex)
-                    {
-                        // One strip's failure must not stop the strips after it: each gets its
-                        // own pass, and Drain has already advanced past the poisoned block.
-                        LogFaultOnceUnderLock(pair.Key, ex);
+                        StripAnalysis analysis = pair.Value;
+                        try
+                        {
+                            analysis.Drain();
+                            if (analysis.Faults != 0) LogFaultOnceUnderLock(pair.Key, null);
+                        }
+                        catch (Exception ex)
+                        {
+                            // One strip's failure must not stop the strips after it: each gets its
+                            // own pass, and Drain has already advanced past the poisoned block.
+                            LogFaultOnceUnderLock(pair.Key, ex);
+                        }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                // The process-level net that used to sit here: logging itself can throw (a full
+                // disk, a closed output), and an escaping exception would kill the process.
+                Log.Error("mic coach analysis failed", ex);
             }
 
             Thread.Sleep(20);

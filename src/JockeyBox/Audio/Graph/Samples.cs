@@ -135,4 +135,10 @@ public sealed class RenderCommands
 
     /// <summary>Number of pending actions (diagnostics only).</summary>
     public int Count => _queue.Count;
+
+    /// <summary>
+    /// Discard every queued action without running it. Shutdown only: the mixer calls this after
+    /// it has disposed the strips a queued retire action still refers to.
+    /// </summary>
+    public void Clear() => _queue.Clear();
 }

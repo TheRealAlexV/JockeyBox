@@ -143,6 +143,32 @@ public sealed class AecStageTests
         strip.Dispose();
     }
 
+    /// <summary>
+    /// A mid-stream fault must clear the strip's opt-in too. Otherwise the next settings pass
+    /// re-applies <c>AecEnabled = true</c>, the setter's equality guard returns, and the stage
+    /// stays bypassed (while the log still says "aec on") until restart.
+    /// </summary>
+    [NativeAecFact]
+    public void Aec_fault_then_reapply_recovers_the_stage()
+    {
+        var reference = new AecReference(Rate, Channels, Block);
+        var strip = new MicStrip("recover", new SliceSource(new float[Block * Channels]));
+        strip.AecReference = reference;
+        strip.AecEnabled = true;
+        Assert.Equal(AecStage.LatencyFrames, strip.ChainLatencyFrames);
+
+        // A block of the wrong size faults the native stage mid-stream; it clears only its own
+        // Enabled flag.
+        var shortBlock = new float[(Block / 2) * Channels];
+        strip.Process(shortBlock, 0, Channels, Block / 2);
+        Assert.Equal(0, strip.ChainLatencyFrames);
+
+        strip.AecEnabled = true;
+        Assert.Equal(AecStage.LatencyFrames, strip.ChainLatencyFrames);
+
+        strip.Dispose();
+    }
+
     // ---------------------------------------------------------------- echo
 
     [NativeAecFact]
@@ -241,7 +267,11 @@ public sealed class AecStageTests
         }
     }
 
-    [NativeAecFact]
+    /// <summary>
+    /// The disabled path needs no native canceller at all, so this half runs everywhere. It is
+    /// what proves an off AEC is additive silence rather than "probably fine".
+    /// </summary>
+    [Fact]
     public void Disabled_is_bit_identical_to_the_pre_aec_path()
     {
         int blocks = 40;
@@ -255,8 +285,17 @@ public sealed class AecStageTests
         for (int i = 0; i < baseline.Length; i++)
             Assert.Equal(BitConverter.SingleToInt32Bits(baseline[i]),
                          BitConverter.SingleToInt32Bits(disabled[i]));
+    }
 
-        // And enable is not a no-op: with a converged reference it changes samples.
+    /// <summary>Only this half needs the DLL: enabling must actually change samples.</summary>
+    [NativeAecFact]
+    public void Enabled_aec_changes_the_signal()
+    {
+        int blocks = 40;
+        double[] music = Music(blocks * Block, seed: 0xAEC003);
+        double[] near = Bleed(music);
+
+        float[] baseline = Render(near, music, withReference: false, enabled: false);
         float[] enabled = Render(near, music, withReference: true, enabled: true);
         int changed = 0;
         for (int i = 0; i < baseline.Length; i++)

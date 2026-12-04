@@ -57,6 +57,13 @@ public sealed class LatencyLedger
         }
     }
 
+    /// <summary>Forgets every channel, keeping the pre-sized capacity. Owning thread only.</summary>
+    public void Clear()
+    {
+        _entries.Clear();
+        _indexById.Clear();
+    }
+
     /// <summary>Registers or replaces a channel's latency figures. Values must be non-negative.</summary>
     public void Set(string channelId, int chainFrames, int deviceFrames, int userOffsetFrames)
     {

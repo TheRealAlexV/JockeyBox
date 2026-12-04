@@ -43,6 +43,29 @@ public sealed class MicLatencyOwnershipTests
     }
 
     [Fact]
+    public void Removing_the_slowest_strip_drops_the_survivors_pad()
+    {
+        var mixer = new MicMixer();
+        var first = new MicStrip("fast", new TestAudio.ConstantMic(0.1f));
+        mixer.SetStrips(new[]
+        {
+            first,
+            new MicStrip("slow", new TestAudio.ConstantMic(0.1f)) { DeviceLatencyFrames = 240 },
+        });
+        Render(mixer);
+        Assert.Equal(240, first.PadTargetFrames);
+
+        var survivor = new MicStrip("fast", new TestAudio.ConstantMic(0.1f));
+        mixer.SetStrips(new[] { survivor });
+        Render(mixer);
+
+        // Before the fix the ledger still held the removed 240-frame device, so the survivor
+        // was padded to a phantom maximum and the whole mic bus drifted late.
+        Assert.Equal(0, survivor.PadTargetFrames);
+        mixer.Dispose();
+    }
+
+    [Fact]
     public void Guarded_writes_and_route_changes_do_not_corrupt_latency_or_allocate_on_render()
     {
         var mixer = new MicMixer();
@@ -120,23 +143,23 @@ public sealed class MicLatencyOwnershipTests
         router.Join();
         Assert.Empty(errors);
 
-        // Drain whatever the hammering left queued. An idle render block allocates nothing.
+        // Drain whatever the hammering left queued, so the measured block below carries exactly
+        // the one guarded write and nothing else.
         mixer.Render(Frames, recording, monitor, Channels);
-        long idleBefore = GC.GetAllocatedBytesForCurrentThread();
-        mixer.Render(Frames, recording, monitor, Channels);
-        long idleAllocated = GC.GetAllocatedBytesForCurrentThread() - idleBefore;
-        Assert.Equal(0, idleAllocated);
 
         // A guarded write enqueues a closure on the posting thread; the render thread drains and
-        // applies it. The render-path application itself (lookup, get, set, clamp, apply, stored
-        // update, version bump) allocates 0 bytes.
+        // applies it. Measure the render block with that command actually queued: the render-path
+        // application (lookup, get, set, clamp, apply, stored update, version bump) allocates 0.
         mixer.ApplyGuarded(
             "mic0",
             new[] { new FieldWrite("in.gain", null, -6.0) },
             null,
             null);
 
+        long renderBefore = GC.GetAllocatedBytesForCurrentThread();
         mixer.Render(Frames, recording, monitor, Channels);
+        long renderAllocated = GC.GetAllocatedBytesForCurrentThread() - renderBefore;
+        Assert.Equal(0, renderAllocated);
         Assert.Equal(-6.0, mixer.SnapshotStrips()["mic0"].InputGainDb);
 
         mixer.Dispose();

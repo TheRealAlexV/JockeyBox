@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Text.Json;
 using JockeyBox.Audio.Graph;
@@ -52,6 +53,14 @@ public sealed class MixerApiRouter
 
     private readonly object _persistGate = new();
     private IReadOnlyDictionary<string, StripParameters>? _pending;
+
+    /// <summary>
+    /// Records the render thread actually applied, keyed by device id. Written on the render
+    /// thread with one store (no copy, lock or task), read and cleared by the writer under
+    /// <see cref="_persistGate"/> and overlaid onto its snapshot.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, StripParameters> _applied = new(StringComparer.Ordinal);
+
     private int _persistScheduled;
     private volatile bool _persistDirty;
     private long _lastPersistTicks;
@@ -210,10 +219,11 @@ public sealed class MixerApiRouter
         }
 
         // One action: the render thread applies each field to the strip's live record at the
-        // top of the next block. Persistence is requested here, on the request thread, not from
-        // the apply callback: the writer snapshots the published map after the write lands, and
-        // the audio thread stays free of dictionary copies, locks and Task.Run.
-        _mixer.ApplyGuarded(endpointId!, writes, null, null);
+        // top of the next block. The applied record comes back through onApplied (one dictionary
+        // store plus a dirty flag) so the writer persists what actually landed, never a snapshot
+        // taken before the write was drained. Persistence is still requested here, on the request
+        // thread: the audio thread does no copy, lock or Task.Run.
+        _mixer.ApplyGuarded(endpointId!, writes, null, applied => CaptureApplied(endpointId!, applied));
         RequestPersist();
 
         return Accepted(new { ok = true, queued = queued.Count, writes = queued, clamped });
@@ -459,20 +469,31 @@ public sealed class MixerApiRouter
     }
 
     /// <summary>
-    /// Wake-up for a write that landed on the render thread. Runs on the request thread, never
-    /// on the audio thread: it only marks the map dirty and starts the writer if it is idle. The
-    /// writer copies the published snapshot (which carries the applied record by then) itself.
+    /// Wake-up for a write that was posted to the render thread. Runs on the request thread,
+    /// never on the audio thread: it only marks the map dirty under the gate and starts the
+    /// writer if it is idle. The applied record arrives separately through
+    /// <see cref="CaptureApplied"/>.
     /// </summary>
     private void RequestPersist()
     {
-        _persistDirty = true;
         lock (_persistGate)
         {
+            _persistDirty = true;
             if (_persistScheduled != 0) return;
             _persistScheduled = 1;
         }
 
         _ = System.Threading.Tasks.Task.Run(PersistLoopAsync);
+    }
+
+    /// <summary>
+    /// Render-thread hand-off of the record that actually landed. Exactly one store plus a
+    /// volatile flag: no snapshot, no lock and no Task.Run on the audio thread.
+    /// </summary>
+    private void CaptureApplied(string deviceId, StripParameters applied)
+    {
+        _applied[deviceId] = applied;
+        _persistDirty = true;
     }
 
     private void PersistSoon(IReadOnlyDictionary<string, StripParameters> map)
@@ -504,22 +525,39 @@ public sealed class MixerApiRouter
                 {
                     map = _pending;
                     _pending = null;
-                    if (map == null && _persistDirty)
+                    if (map == null && (_persistDirty || !_applied.IsEmpty))
                     {
+                        // Clear before reading the applied map: a render-thread store that lands
+                        // after this point sets the flag again, so its record is either overlaid
+                        // now or persisted by the next pass, which snapshots the published record.
+                        _persistDirty = false;
+
                         // Built here, on the writer, so the render thread that flagged it does
                         // no dictionary copy and allocates nothing.
-                        map = _mixer.SnapshotStrips();
-                        _persistDirty = false;
+                        IReadOnlyDictionary<string, StripParameters> snapshot = _mixer.SnapshotStrips();
+                        if (_applied.IsEmpty)
+                        {
+                            map = snapshot;
+                        }
+                        else
+                        {
+                            // Overlay the record the render thread actually applied. The snapshot
+                            // can predate a write that is still queued, so it alone is not enough.
+                            var merged = new Dictionary<string, StripParameters>(snapshot, StringComparer.Ordinal);
+                            foreach (var pair in _applied) merged[pair.Key] = pair.Value;
+                            _applied.Clear();
+                            map = merged;
+                        }
                     }
 
                     if (map == null)
                     {
                         Interlocked.Exchange(ref _persistScheduled, 0);
 
-                        // Re-check after clearing: a render-thread RequestPersist stores
-                        // _persistDirty before its exchange, so either it sees 0 and starts a
-                        // fresh loop, or this sees the dirty flag and keeps going.
-                        if (_persistDirty &&
+                        // Re-check after clearing: a render-thread hand-off stores its record and
+                        // sets _persistDirty before this point, so either it sees 0 and starts a
+                        // fresh loop, or this keeps going and persists what arrived.
+                        if ((_persistDirty || !_applied.IsEmpty) &&
                             Interlocked.CompareExchange(ref _persistScheduled, 1, 0) == 0)
                         {
                             continue;

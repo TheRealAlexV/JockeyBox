@@ -56,6 +56,7 @@ public sealed class MicStrip : IDisposable
 
     private int _deviceLatencyFrames;
 
+    private int _disposed;
     private int _padClampLogged;
     private volatile bool _mixerEnabled;
     private int _started;
@@ -318,7 +319,14 @@ public sealed class MicStrip : IDisposable
         // mixer so the ledger stops charging its 430 frames and the peers get repadded.
         bool aecWasRunning = _aec?.Enabled == true;
         _aec?.Process(buffer, offset, channels, frames);
-        if (aecWasRunning && _aec?.Enabled != true) LatencyChanged?.Invoke();
+        if (aecWasRunning && _aec?.Enabled != true)
+        {
+            // A fault cleared only the stage's flag. Clear the strip's opt-in too, or the next
+            // settings pass re-applies the same true value, hits the equality guard in the
+            // setter and never calls SetEnabled(true) to recover.
+            _aecEnabled = false;
+            LatencyChanged?.Invoke();
+        }
 
         if (!_mixerEnabled) return;
         if (_pad.Active) _pad.Process(buffer, offset, channels, frames);
@@ -327,6 +335,10 @@ public sealed class MicStrip : IDisposable
 
     public void Dispose()
     {
+        // A strip can be retired onto the render queue and then disposed again by
+        // MicMixer.Dispose when the engine stopped before the queue drained.
+        if (System.Threading.Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
         _aec?.Dispose();
         _aec = null;
 
@@ -625,19 +637,30 @@ public sealed class MicMixer : IDisposable
         Action<StripParameters>? onApplied = null,
         Action<StripParameters, IReadOnlyList<FieldWrite>>? onComplete = null)
     {
-        if (writes == null || writes.Count == 0) return;
+        if (writes == null || writes.Count == 0)
+        {
+            // An empty batch applies nothing, but a caller awaiting completion must not hang.
+            onComplete?.Invoke(StripParameters.Neutral, Array.Empty<FieldWrite>());
+            return;
+        }
 
         string id = deviceId ?? "";
+
+        // Build both closures on the posting thread. The completion callback must run on the
+        // render thread, but allocating its closure there would make every guarded write
+        // allocate on the audio path (the ownership test measures exactly that block).
+        bool completed = false;
+        Action<StripParameters, IReadOnlyList<FieldWrite>> markComplete = (applied, skipped) =>
+        {
+            completed = true;
+            onComplete?.Invoke(applied, skipped);
+        };
+
         Commands.Post(() =>
         {
-            bool completed = false;
             try
             {
-                ApplyGuardedCore(id, writes, onSkipped, onApplied, (applied, skipped) =>
-                {
-                    completed = true;
-                    onComplete?.Invoke(applied, skipped);
-                });
+                ApplyGuardedCore(id, writes, onSkipped, onApplied, markComplete);
             }
             finally
             {
@@ -805,6 +828,11 @@ public sealed class MicMixer : IDisposable
     /// </summary>
     private void RecalculateLatency(MicStrip[] strips)
     {
+        // The ledger is mic-only, and the collection is the whole truth: a removed device must
+        // stop padding the survivors. Without the prune its 430-1630 frame total outlives it
+        // and every remaining mic stays late against the decks until restart.
+        _latency.Clear();
+
         for (int i = 0; i < strips.Length; i++)
         {
             string id = string.IsNullOrWhiteSpace(strips[i].DeviceId)
@@ -941,6 +969,10 @@ public sealed class MicMixer : IDisposable
             _coach.Unbind(strip.DeviceId);
         }
 
+        // Retire actions still in the render queue refer to strips already reclaimed above. Drop
+        // them so a live render loop cannot run one against a disposed strip (and so a stopped
+        // engine does not leave them holding the device open).
+        Commands.Clear();
         _coach.Dispose();
     }
 }

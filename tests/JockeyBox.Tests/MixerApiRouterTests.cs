@@ -54,6 +54,88 @@ public sealed class MixerApiRouterTests
     }
 
     [Fact]
+    public void One_field_write_persists_the_applied_record_not_the_previous_one()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "jb-persist-" + Guid.NewGuid().ToString("N"));
+        var store = new MixerSettingsStore(directory);
+        using var mixer = NewMixer();
+        var router = new MixerApiRouter(mixer, directory);
+
+        var response = router.Handle("PUT", $"/mixer/strips/{Slug}", """{"eq.band0": 5}""");
+        Assert.Equal(202, response.Status);
+
+        // Let the writer save its first (stale) snapshot before the render thread applies the
+        // write. That is the exact order the old code lost: it wrote the pre-apply map, found
+        // nothing else pending, and returned while the apply was still queued behind it.
+        Assert.True(WaitFor(() => File.Exists(store.FilePath)),
+            "the writer never saved a first snapshot");
+
+        Drain(mixer);
+        Assert.Equal(5, Live(mixer).Eq.Gain31Db);
+
+        Assert.True(WaitFor(() =>
+        {
+            MixerSettingsLoad load = store.Load();
+            return load.Devices.TryGetValue(Device, out StripParameters parameters) &&
+                   parameters.Eq.Gain31Db == 5;
+        }), "the record the render thread applied was never persisted");
+
+        Assert.Equal(5, store.Load().Devices[Device].Eq.Gain31Db);
+    }
+
+    [Fact]
+    public void A_burst_inside_the_debounce_window_persists_the_last_value()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "jb-burst-" + Guid.NewGuid().ToString("N"));
+        var store = new MixerSettingsStore(directory);
+        using var mixer = NewMixer();
+        var router = new MixerApiRouter(mixer, directory);
+
+        Assert.Equal(202, router.Handle("PUT", $"/mixer/strips/{Slug}", """{"eq.band0": 1}""").Status);
+        Assert.Equal(202, router.Handle("PUT", $"/mixer/strips/{Slug}", """{"eq.band0": 2}""").Status);
+        Assert.Equal(202, router.Handle("PUT", $"/mixer/strips/{Slug}", """{"eq.band0": 3}""").Status);
+
+        Assert.True(WaitFor(() => File.Exists(store.FilePath)),
+            "the writer never saved a first snapshot");
+
+        // All three land in one drain, inside the 500 ms coalescing window.
+        Drain(mixer);
+        Assert.Equal(3, Live(mixer).Eq.Gain31Db);
+
+        Assert.True(WaitFor(() =>
+        {
+            MixerSettingsLoad load = store.Load();
+            return load.Devices.TryGetValue(Device, out StripParameters parameters) &&
+                   parameters.Eq.Gain31Db == 3;
+        }), "the last value of the burst was never persisted");
+    }
+
+    private static bool WaitFor(Func<bool> condition, int milliseconds = 4000)
+    {
+        long deadline = Environment.TickCount64 + milliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return true;
+            Thread.Sleep(10);
+        }
+
+        return condition();
+    }
+
+    [Fact]
+    public void ApplyGuarded_with_no_writes_still_completes()
+    {
+        using var mixer = NewMixer();
+        int calls = 0;
+
+        mixer.ApplyGuarded(
+            Device, Array.Empty<FieldWrite>(), null, null, (_, _) => calls++);
+        Drain(mixer);
+
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void ApplyGuarded_skips_a_field_moved_away_from_expected_and_applies_the_rest()
     {
         using var mixer = NewMixer();
