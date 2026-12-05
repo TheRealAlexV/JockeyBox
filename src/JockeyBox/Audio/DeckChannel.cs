@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -187,6 +188,30 @@ public sealed class DeckChannel : IDisposable
     /// </summary>
     public void SetStemMode(StemKind kind, double rampMs = 0) =>
         _deck?.SetStemMode(kind, rampMs);
+
+    /// <summary>
+    /// Mute the vocals between the given media-time ranges (karaoke empty bars).
+    /// Pass-through to <see cref="DeckSource.SetVocalGate"/>; the list is
+    /// normalised there, on this thread, before the render thread swaps it in.
+    /// </summary>
+    public void SetVocalGate(IReadOnlyList<(TimeSpan Start, TimeSpan End)> mutedRanges)
+    {
+        var deck = _deck;
+        if (deck == null) return;
+
+        int count = mutedRanges?.Count ?? 0;
+        var ranges = new (double StartSec, double EndSec)[count];
+        for (int i = 0; i < count; i++)
+            ranges[i] = (mutedRanges![i].Start.TotalSeconds, mutedRanges[i].End.TotalSeconds);
+        deck.SetVocalGate(ranges);
+    }
+
+    /// <summary>Loop the media region [start, end). Pass-through to <see cref="DeckSource.SetLoop"/>.</summary>
+    public void SetLoop(TimeSpan start, TimeSpan end) =>
+        _deck?.SetLoop(start.TotalSeconds, end.TotalSeconds, true);
+
+    /// <summary>Stop looping; playback carries past the old loop end.</summary>
+    public void ClearLoop() => _deck?.SetLoop(0, 0, false);
 
     /// <summary>
     /// Equal-power crossfader gain for this side of the mix (0..1). Read-only
