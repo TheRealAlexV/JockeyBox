@@ -37,9 +37,10 @@ public sealed class XamlBindingGuardTests
         ["MainWindow.xaml"] = typeof(MainViewModel),
         ["LibraryPanel.xaml"] = typeof(MainViewModel),
         ["LyricsPanel.xaml"] = typeof(MainViewModel),
-        // The mixer's four pages bind the same view model; its console commands hang
-        // off the panel itself so the popped-out host resolves them too.
+        // The mixer's pages bind the same view model; the console's commands hang
+        // off its own panel (ActivityPanel) so the popped-out host resolves them too.
         ["MixerPanel.xaml"] = typeof(MainViewModel),
+        ["ActivityPanel.xaml"] = typeof(MainViewModel),
         // The four former flyout sections: routing devices, the selected strip's
         // stages, the virtual ASIO lines and the device choices. All four bind the
         // console's view model, which is what the dock hands them by inheritance.

@@ -337,6 +337,27 @@ internal static class DockPageProbe
 
                 line($"  dock-page {page}: ok");
             }
+
+            // The console's JOBS and LOG are tabs, not radios, and they live inside a
+            // panel now rather than in the window, so the window walk above cannot see
+            // them. Select each one here: a tab whose content template only parses when
+            // it is shown fails exactly like a page did before this probe existed.
+            foreach (var tab in Descendants(panel).OfType<TabItem>().ToArray())
+            {
+                string page = $"{name}:tab:{TabLabel(tab) ?? "unnamed"}";
+                try
+                {
+                    tab.IsSelected = true;
+                    Realize(panel);
+                }
+                catch (Exception ex)
+                {
+                    line($"  dock-page {page}: FAILED");
+                    throw Fail(page, ex);
+                }
+
+                line($"  dock-page {page}: ok");
+            }
         }
     }
 
