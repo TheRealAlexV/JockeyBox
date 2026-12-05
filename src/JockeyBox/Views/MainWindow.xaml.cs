@@ -23,6 +23,8 @@ namespace JockeyBox.Views;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
+    /// <summary>True while the modal Settings dialog owns the UI; blocks a second open.</summary>
+    private bool _settingsOpen;
 
     // The console's own actions ("Clear finished", per-job Cancel, the clipboard
     // buttons) moved with the console into Views/MixerPanel.xaml.cs: they act on
@@ -254,18 +256,40 @@ public partial class MainWindow : Window
 
     private void OpenSettings()
     {
-        // Library tools work on the rows the main window already scans; hand the
-        // settings dialog a getter rather than a second scan.
-        var dialog = new SettingsWindow(_vm.SettingsRef, () => _vm.Tracks, _vm.PlaylistsRef,
-                                        _vm.DeviceWatcher) { Owner = this };
-        if (dialog.ShowDialog() == true)
+        // Settings is reachable from the toolbar button, the menu item and the
+        // view-model's SettingsRequested event. Without this guard two of those can
+        // land in the same dispatcher pass, and the second ShowDialog on a window
+        // that is already up throws InvalidOperationException - the intermittent
+        // "Settings crashes" report.
+        if (_settingsOpen) return;
+        _settingsOpen = true;
+        try
         {
-            _vm.OnSettingsSaved();
-            _vm.OnSettingsSavedMic();
-            // Six-bus routing, soundboard-follows-Main and Karaoke mode: the
-            // transport re-reads the saved document, so a Save is audible without
-            // restarting (outputs are only reopened when their ids changed).
-            _vm.ApplyAudioSettings();
+            // Library tools work on the rows the main window already scans; hand the
+            // settings dialog a getter rather than a second scan.
+            var dialog = new SettingsWindow(_vm.SettingsRef, () => _vm.Tracks, _vm.PlaylistsRef,
+                                            _vm.DeviceWatcher, deferAudioScan: true) { Owner = this };
+            if (dialog.ShowDialog() == true)
+            {
+                _vm.OnSettingsSaved();
+                _vm.OnSettingsSavedMic();
+                // Six-bus routing, soundboard-follows-Main and Karaoke mode: the
+                // transport re-reads the saved document, so a Save is audible without
+                // restarting (outputs are only reopened when their ids changed).
+                _vm.ApplyAudioSettings();
+            }
+        }
+        catch (Exception ex)
+        {
+            // The dialog is a leaf window: a construction failure must not take the
+            // console down mid-set. Log the stack and say so once.
+            Log.Error("settings: opening the dialog failed", ex);
+            MessageBox.Show(this, "Settings could not be opened. The details are in the log.",
+                "JockeyBox - Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _settingsOpen = false;
         }
     }
 

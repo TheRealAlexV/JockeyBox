@@ -105,9 +105,13 @@ internal static class UiShot
             return 3;
         }
 
+        // Time the constructor, not just the render: for the settings dialog almost
+        // all of the "it takes ages to open" happens here, before Show() exists to
+        // measure. Print it so a slow open is attributable even when nothing logs.
+        var constructWatch = Stopwatch.StartNew();
         Window window = target switch
         {
-            "settings" => new SettingsWindow(Settings.AppSettings.Load()),
+            "settings" => BuildSettingsWindow(),
             // Diagnostics against a fresh engine: an idle engine is the honest state of a
             // process that has not been asked to play anything, and it still exercises
             // every read on the panel.
@@ -117,6 +121,8 @@ internal static class UiShot
             "spotifytab" => new MainWindow(),
             _ => new MainWindow(),
         };
+        Console.Out.WriteLine($"uishot: target {target} constructed in {constructWatch.ElapsedMilliseconds}ms");
+        Console.Out.Flush();
 
         // --uishot-audition on the Spotify tab: SpotifyView.xaml binds its strip to
         // SpotifyViewModel.Preview, so the same stub state goes there. Nothing is
@@ -1781,6 +1787,20 @@ internal static class UiShot
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// The real Settings window, opened the way the console opens it: the device
+    /// scan is deferred past the first paint. Times the settings load separately
+    /// because it shares the click-to-window budget with the constructor.
+    /// </summary>
+    private static Window BuildSettingsWindow()
+    {
+        var loadWatch = Stopwatch.StartNew();
+        var settings = Settings.AppSettings.Load();
+        Console.Out.WriteLine($"uishot: settings load {loadWatch.ElapsedMilliseconds}ms");
+        Console.Out.Flush();
+        return new SettingsWindow(settings, deferAudioScan: true);
     }
 
     /// <summary>
