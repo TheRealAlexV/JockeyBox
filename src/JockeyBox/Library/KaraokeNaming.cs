@@ -38,6 +38,14 @@ public static class KaraokeNaming
     public const string BackingMarker = ".backing";
 
     /// <summary>
+    /// Marker for a Studio render ("Song" + GatedMarker + ".mp3"): a full mix whose
+    /// vocal stem was muted inside the ranges the operator marked. It is its own
+    /// take, not an overwrite of the plain instrumental, because the two answer
+    /// different questions and a library may hold both.
+    /// </summary>
+    public const string GatedMarker = ".gated";
+
+    /// <summary>
     /// Every karaoke render is MP3, whatever the source container was: the
     /// separation step emits WAV and the encode step writes the final file.
     /// </summary>
@@ -144,6 +152,23 @@ public static class KaraokeNaming
     }
 
     /// <summary>
+    /// The Studio's output path: the source file's base name plus the gated
+    /// marker, always MP3, beside the source. "Artist\Song.mp3" gives
+    /// "Artist\Song.gated.mp3", and the same call on a gated file is a no-op.
+    /// </summary>
+    public static string GatedPathFor(string? sourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath)) return "";
+
+        var folder = Path.GetDirectoryName(sourcePath) ?? "";
+        var stem = BaseFileName(sourcePath);
+        if (stem.Length == 0) return "";
+
+        var name = stem + GatedMarker + RenderExtension;
+        return folder.Length == 0 ? name : Path.Combine(folder, name);
+    }
+
+    /// <summary>
     /// Insert <paramref name="suffix"/> into the base name, before the marker:
     /// "Song.mp3" with " (2)" gives "Song (2).mp3" and "Song.karaoke.mp3" gives
     /// "Song (2).karaoke.mp3". A collision copy therefore stays a partner of the
@@ -200,6 +225,7 @@ public static class KaraokeNaming
         AudioVariant.Karaoke => "karaoke",
         AudioVariant.Backing => "backing",
         AudioVariant.Vocals => "vocals",
+        AudioVariant.Gated => "gated",
         _ => "",
     };
 
@@ -209,6 +235,7 @@ public static class KaraokeNaming
         "karaoke" => AudioVariant.Karaoke,
         "backing" => AudioVariant.Backing,
         "vocals" => AudioVariant.Vocals,
+        "gated" => AudioVariant.Gated,
         _ => null,
     };
 
@@ -249,6 +276,7 @@ public static class KaraokeNaming
         if (VariantExists(folder, stem, Marker)) found.Add(AudioVariant.Karaoke);
         if (VariantExists(folder, stem, BackingMarker)) found.Add(AudioVariant.Backing);
         if (VariantExists(folder, stem, VocalsMarker)) found.Add(AudioVariant.Vocals);
+        if (VariantExists(folder, stem, GatedMarker)) found.Add(AudioVariant.Gated);
 
         return found;
     }
@@ -297,6 +325,7 @@ public static class KaraokeNaming
         AudioVariant.Karaoke => Marker,
         AudioVariant.Backing => BackingMarker,
         AudioVariant.Vocals => VocalsMarker,
+        AudioVariant.Gated => GatedMarker,
         _ => "",
     };
 
@@ -306,6 +335,7 @@ public static class KaraokeNaming
         AudioVariant.Karaoke => "Karaoke",
         AudioVariant.Backing => "Keep backing",
         AudioVariant.Vocals => "Vocals",
+        AudioVariant.Gated => "Gated mix",
         _ => "Original",
     };
 
@@ -324,6 +354,7 @@ public static class KaraokeNaming
         if (string.IsNullOrWhiteSpace(fileName)) return AudioVariant.Original;
 
         var stem = StemOf(Path.GetFileName(fileName));
+        if (stem.EndsWith(GatedMarker, StringComparison.OrdinalIgnoreCase)) return AudioVariant.Gated;
         if (stem.EndsWith(VocalsMarker, StringComparison.OrdinalIgnoreCase)) return AudioVariant.Vocals;
         if (stem.EndsWith(BackingMarker, StringComparison.OrdinalIgnoreCase)) return AudioVariant.Backing;
         return IsKaraokeStem(stem) ? AudioVariant.Karaoke : AudioVariant.Original;
@@ -347,6 +378,7 @@ public static class KaraokeNaming
         if (stem.Length <= Marker.Length) return "";
         if (stem.EndsWith(Marker, StringComparison.OrdinalIgnoreCase)) return Marker;
         if (stem.EndsWith(BackingMarker, StringComparison.OrdinalIgnoreCase)) return BackingMarker;
+        if (stem.EndsWith(GatedMarker, StringComparison.OrdinalIgnoreCase)) return GatedMarker;
         return "";
     }
 }
@@ -362,5 +394,8 @@ public enum AudioVariant
     Karaoke,
     Backing,
     Vocals,
+
+    /// <summary>A Studio render: the full mix with vocals muted inside marked ranges.</summary>
+    Gated,
 }
 

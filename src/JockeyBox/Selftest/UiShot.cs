@@ -117,6 +117,7 @@ internal static class UiShot
             // every read on the panel.
             "diag" => new DiagnosticsWindow(new AudioEngine(), Settings.AppSettings.Load()),
             "youtubesearch" => new YouTubeSearchWindow(StubYouTubeSearch(Harness.Flag(args, "--uishot-audition"))),
+            "studio" => CreateStudioWindowForUiShot(args),
             "youtubetab" => new MainWindow(),
             "spotifytab" => new MainWindow(),
             _ => new MainWindow(),
@@ -492,6 +493,15 @@ internal static class UiShot
                 signal = (() => settingsWindow.MicListRendered,
                           () => $"MicList rendered={settingsWindow.MicListRendered}");
                 waitedOn = "settings post-layout pass (MicList)";
+            }
+            else if (window.DataContext is Views.Studio.KaraokeStudioViewModel studioVm)
+            {
+                // The Studio's own load (manifest read, waveform decode, lyrics
+                // lookup) sets this when it finishes; the stub capture sets it as
+                // it populates, so "settled" is the window being ready either way.
+                signal = (() => studioVm.LoadCompleted,
+                          () => $"studio loaded={studioVm.LoadCompleted}");
+                waitedOn = "studio load (manifest, waveform, lyrics)";
             }
             else if (window.DataContext is DiagnosticsViewModel diagVm)
             {
@@ -1849,6 +1859,126 @@ internal static class UiShot
     /// starting audio in a headless capture, so it is absent from the picture
     /// rather than faked.</para>
     /// </summary>
+    private static Window CreateStudioWindowForUiShot(string[] args)
+    {
+        var settings = Settings.AppSettings.Load();
+        var metadata = Metadata.TrackMetadataStore.Open();
+        var lyrics = new Lyrics.LyricsService(settings);
+
+        // TrackEntry for the studio snapshot
+        string title = Harness.Flag(args, "--uishot-track") ?? "Around The World";
+        string artist = Harness.Flag(args, "--uishot-artist") ?? "Daft Punk";
+        string music = Harness.Flag(args, "--uishot-music") ?? @"C:\Music\Daft Punk - Around The World.mp3";
+
+        var track = new Library.TrackEntry
+        {
+            RelativeKey = "Daft Punk/Around The World",
+            RelativePath = "Daft Punk/Around The World.mp3",
+            Title = title,
+            Artist = artist,
+            Duration = TimeSpan.FromMinutes(4),
+            MusicPath = music,
+        };
+
+        var window = new Views.Studio.KaraokeStudioWindow(track, settings, metadata, lyrics);
+
+        // A real fixture on disk means the window's own load runs: real manifest
+        // read, real waveform decode, real lyrics lookup. The marks and the render
+        // are applied by the window after that load, so the picture is the product's
+        // code path. Without a file the shot is a labelled stub.
+        if (File.Exists(music))
+        {
+            window.CaptureRanges = Harness.Flag(args, "--uishot-ranges");
+            window.CaptureRender = Harness.Flag(args, "--uishot-render") != null;
+            return window;
+        }
+
+        window.SuppressLoad = true;
+        if (window.DataContext is Views.Studio.KaraokeStudioViewModel vm)
+        {
+            // Populate sample data for the shot if empty
+            if (vm.Stems.Count == 0)
+            {
+                vm.Stems.Add(new Views.Studio.StudioStemRow
+                {
+                    Variant = Library.AudioVariant.Karaoke,
+                    Kind = "karaoke",
+                    FullPath = @"C:\Music\Daft Punk - Around The World.karaoke.mp3",
+                    PathText = @"C:\Music\Daft Punk - Around The World.karaoke.mp3",
+                    Status = "ready",
+                    Model = "bs-roformer-vip",
+                    DurationText = "4:00.00",
+                });
+                vm.Stems.Add(new Views.Studio.StudioStemRow
+                {
+                    Variant = Library.AudioVariant.Vocals,
+                    Kind = "vocals",
+                    FullPath = @"C:\Music\Daft Punk - Around The World.vocals.mp3",
+                    PathText = @"C:\Music\Daft Punk - Around The World.vocals.mp3",
+                    Status = "ready",
+                    Model = "bs-roformer-vip",
+                    DurationText = "4:00.00",
+                });
+            }
+
+            if (vm.Ranges.Count == 0)
+            {
+                vm.MarkRange(15.25, 32.50);
+                vm.MarkRange(60.00, 75.80);
+            }
+
+            if (vm.LyricRows.Count == 0)
+            {
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 0,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(15.25), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(15.25),
+                    End = TimeSpan.FromSeconds(19.50),
+                });
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 1,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(19.50), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(19.50),
+                    End = TimeSpan.FromSeconds(23.75),
+                });
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 2,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(23.75), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(23.75),
+                    End = TimeSpan.FromSeconds(28.00),
+                });
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 3,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(28.00), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(28.00),
+                    End = TimeSpan.FromSeconds(32.50),
+                });
+            }
+
+            if (vm.Peaks.Count == 0)
+            {
+                var synthPeaks = new float[1200];
+                for (int i = 0; i < synthPeaks.Length; i++)
+                    synthPeaks[i] = (float)(0.3 + 0.5 * Math.Sin(i * 0.05) * Math.Sin(i * 0.01));
+                vm.Peaks = synthPeaks;
+                vm.DurationSeconds = 240;
+                vm.PositionSeconds = 21.3;
+            }
+
+            vm.RenderResultText = "Daft Punk - Around The World.gated.mp3 — 2 of 2 range(s) gated";
+            vm.RenderDeltaText = "RMS delta inside gated ranges: -1.4 dB (gated -22.1 dBFS vs open -20.7 dBFS)";
+            vm.RenderPercent = 100;
+            vm.RenderStatus = "done";
+            vm.StatusText = "manifest: karaoke_assets (authoritative)";
+        }
+
+        return window;
+    }
+
     private static YouTubeSearchViewModel StubYouTubeSearch(string? audition)
     {
         var vm = new YouTubeSearchViewModel(

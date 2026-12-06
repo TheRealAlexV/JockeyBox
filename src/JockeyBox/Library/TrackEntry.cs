@@ -249,6 +249,14 @@ public sealed class VariantAvailability
     public string? PathFor(AudioVariant variant) =>
         Has(variant) ? KaraokeNaming.VariantPathFor(_source, variant) : null;
 
+    public static readonly IReadOnlyList<AudioVariant> MenuVariants = new[]
+    {
+        AudioVariant.Original,
+        AudioVariant.Karaoke,
+        AudioVariant.Backing,
+        AudioVariant.Vocals,
+    };
+
     /// <summary>Read the ledger for a track's source file.</summary>
     public static VariantAvailability From(string? musicPath)
     {
@@ -256,7 +264,7 @@ public sealed class VariantAvailability
 
         var present = KaraokeNaming.DiscoverVariants(musicPath);
         var all = new List<VariantSlot>(4);
-        foreach (var variant in Enum.GetValues<AudioVariant>())
+        foreach (var variant in MenuVariants)
         {
             var exists = present.Contains(variant);
             all.Add(new VariantSlot(
@@ -308,6 +316,9 @@ public static class VariantGlyphs
     public const string Backing = "\u25D0";  // ◐ voices kept, bed removed
     public const string Vocals = "\u266A";   // ♪ the sung part alone
 
+    /// <summary>The Studio's marked render: a mix with holes cut in the vocal.</summary>
+    public const string Gated = "\u25E7";    // ◧ half-filled block
+
     /// <summary>
     /// The view's "nothing here" mark: a row whose primary file is gone has no
     /// variant at all, and the badge strip still has to say so rather than sit
@@ -320,6 +331,7 @@ public static class VariantGlyphs
         AudioVariant.Karaoke => Karaoke,
         AudioVariant.Backing => Backing,
         AudioVariant.Vocals => Vocals,
+        AudioVariant.Gated => Gated,
         _ => Original,
     };
 }
