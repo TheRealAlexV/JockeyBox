@@ -407,6 +407,13 @@ internal static class DockPageProbe
         if (tab.Header is string text && !string.IsNullOrWhiteSpace(text))
             return text.Trim().ToLowerInvariant();
 
+        // The header may be a ContentControl (or anything else carrying a string
+        // Content) rather than the literal string or a TextBlock tree; without this
+        // the DOWNLOADS tab reports as "unnamed".
+        if (tab.Header is ContentControl headerContent
+            && ContentText(headerContent) is { } contentText)
+            return contentText;
+
         if (tab.Header is DependencyObject header)
         {
             string? inner = header is TextBlock self && !string.IsNullOrWhiteSpace(self.Text)
