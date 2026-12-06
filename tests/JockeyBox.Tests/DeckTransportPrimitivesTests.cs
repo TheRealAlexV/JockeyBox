@@ -161,23 +161,47 @@ public sealed class DeckTransportPrimitivesTests
         using var deck = await VocalsDeckAsync(0.25f, seconds: 2.0);
         int ended = 0;
         deck.Ended += _ => ended++;
-        deck.SetLoop(0.5, 1.0);
+        deck.SetLoop(0.5, 1.004); // deliberately not on a 480-frame block edge
 
         var output = new float[Frames * 2];
         double previous = 0;
+        double maxNow = 0;
         bool wrapped = false;
         for (int block = 0; block < 200; block++) // 2 s of output
         {
             deck.Read(output, 0, output.Length);
             double now = deck.Position.SourceSeconds;
+            if (now > maxNow) maxNow = now;
             if (now < previous - 0.05) wrapped = true;
             previous = now;
         }
 
         Assert.True(wrapped, "the playhead never wrapped back to the loop start");
-        Assert.True(deck.Position.SourceSeconds < 1.0 + 0.05,
-            $"playhead ran past the loop end: {deck.Position.SourceSeconds:0.000}s");
+        // The old block-granular wrap played up to a whole 480-frame block past
+        // the loop end (10 ms) and only then sought; the seam must land at the
+        // boundary, within rounding.
+        Assert.True(maxNow <= 1.004 + 2.0 / Rate,
+            $"loop overshot by {(maxNow - 1.004) * Rate:0.0} frames ({maxNow:0.000000}s)");
         Assert.Equal(0, ended);
+    }
+
+    [Fact]
+    public async Task SetLoop_refuses_a_start_within_five_ms_of_the_end()
+    {
+        using var deck = await VocalsDeckAsync(0.25f, seconds: 2.0);
+        int ended = 0;
+        deck.Ended += _ => ended++;
+        deck.SetLoop(1.998, 2.0);
+
+        var output = new float[Frames * 2];
+        for (int block = 0; block < 300; block++) // 3 s of output, past the file
+            deck.Read(output, 0, output.Length);
+
+        // SeekInternal clamps to duration - 1 ms, so an enabled loop this close
+        // to the end could never reach its start: it wrapped once per block and
+        // Ended never fired. The loop is refused, so the track ends normally.
+        Assert.Equal(1, ended);
+        Assert.Equal(DeckSource.DeckState.Ended, deck.State);
     }
 
     [Fact]

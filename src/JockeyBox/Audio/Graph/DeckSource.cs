@@ -483,6 +483,16 @@ public sealed class DeckSource : ISampleProvider, IDisposable
     {
         double a = Math.Min(startSec, endSec);
         double b = Math.Max(startSec, endSec);
+
+        // SeekInternal clamps to duration - 1 ms, so a loop start inside the
+        // last 1 ms can never be reached: the deck wraps once per block forever
+        // and Ended never fires. Refuse such a loop instead of enabling it.
+        if (enabled && _durationSeconds > 0 && a >= _durationSeconds - 0.005)
+        {
+            _loopEnabled = false;
+            return;
+        }
+
         _loopStartSeconds = Math.Max(0, a);
         _loopEndSeconds = Math.Max(0, b);
         _loopEnabled = enabled && b - a > 0.001;
@@ -619,11 +629,30 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             // One weight sample per block, before the stretcher pulls the sum.
             SampleStemWeights();
 
-            // Sum + stretcher + per-frame gain in one pass.
-            _tempo.Read(buffer, offset, count);
-
             int frames = count / _channels;
-            ApplyGain(buffer, offset, frames);
+
+            // Detect the loop crossing *before* the block renders. The old path
+            // let the crossing block play to its end, so up to a whole block
+            // (10 ms) past _loopEnd was heard and the seek then started at the
+            // top of the *next* block — a hard, late seam on every iteration.
+            // Trim to the boundary, then wrap and render the rest of the block
+            // from the loop start; the engine ignores a short read and would
+            // otherwise leave stale audio in the tail.
+            int headFrames = frames;
+            bool wrapped = false;
+            double ratio = _tempo.Ratio > 0 ? _tempo.Ratio : 1.0;
+            if (_loopEnabled && _loopEndSeconds > _loopStartSeconds)
+            {
+                double sourceDelta = frames / (_rate * ratio);
+                if (Position.SourceSeconds + sourceDelta >= _loopEndSeconds)
+                {
+                    double untilBoundary = _loopEndSeconds - Position.SourceSeconds;
+                    headFrames = untilBoundary <= 0
+                        ? 0
+                        : (int)Math.Clamp(Math.Ceiling(untilBoundary * _rate * ratio), 1, frames);
+                    wrapped = true;
+                }
+            }
 
             // DeckPosition.Advance takes the *inverse* rate (output frames per
             // media second). The stretcher's Tempo is the opposite: media consumed
@@ -633,14 +662,35 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             // had consumed exactly 2.760 s. That clock is the UI playhead, the
             // waveform cursor and end-of-track detection, so the deck ran ahead of
             // its own sound and ended early.
-            Position.Advance(frames, _tempo.Ratio > 0 ? 1.0 / _tempo.Ratio : 1.0);
+            double advanceRatio = _tempo.Ratio > 0 ? 1.0 / _tempo.Ratio : 1.0;
 
-            if (!HandleLoopBoundary() && Position.ReachedEnd())
+            if (headFrames > 0)
+            {
+                int headSamples = headFrames * _channels;
+                _tempo.Read(buffer, offset, headSamples);
+                Position.Advance(headFrames, advanceRatio);
+            }
+
+            if (wrapped)
+            {
+                SeekInternal(_loopStartSeconds);
+
+                int tailFrames = frames - headFrames;
+                if (tailFrames > 0)
+                {
+                    int tailSamples = tailFrames * _channels;
+                    _tempo.Read(buffer, offset + headFrames * _channels, tailSamples);
+                    Position.Advance(tailFrames, advanceRatio);
+                }
+            }
+            else if (Position.ReachedEnd())
             {
                 _state = DeckState.Ended;
                 Ended?.Invoke(this);
                 // Keep emitting the tail of this block; the next block is silence.
             }
+
+            ApplyGain(buffer, offset, frames);
         }
         catch (Exception ex)
         {
