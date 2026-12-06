@@ -1044,7 +1044,12 @@ internal sealed class VocalGate
         double end = sorted[0].End;
         for (int i = 1; i < sorted.Count; i++)
         {
-            if (sorted[i].Start <= end)
+            // Merge when the ranges touch *or* are closer than one de-click
+            // ramp. Two ranges a few ms apart would otherwise keep separate
+            // ramps whose half-ramp windows overlap: GainAt returns the first
+            // range's tail, then `continue`s into the second range's down-ramp,
+            // and the weight steps (the click the ramp exists to prevent).
+            if (sorted[i].Start - DeckSource.VocalGateRampSeconds <= end)
             {
                 if (sorted[i].End > end) end = sorted[i].End;
             }

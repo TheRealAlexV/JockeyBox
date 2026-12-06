@@ -132,6 +132,30 @@ public sealed class DeckTransportPrimitivesTests
     }
 
     [Fact]
+    public void Gate_ranges_three_ms_apart_are_merged_so_the_weight_never_steps()
+    {
+        // Two ranges with 3 ms between them used to keep separate ramps whose
+        // windows overlap: GainAt returned range A's tail, then continued into
+        // range B's down-ramp and the gain stepped ~0.4 in one sample.
+        var gate = VocalGate.Normalise(new[] { (1.000, 1.010), (1.013, 1.020) });
+
+        const double from = 0.995, to = 1.025, dt = 1.0 / Rate;
+        float previous = gate.GainAt(from);
+        float maxStep = 0f;
+        for (double t = from + dt; t <= to; t += dt)
+        {
+            float value = gate.GainAt(t);
+            float step = Math.Abs(value - previous);
+            if (step > maxStep) maxStep = step;
+            Assert.True(step <= 0.005f,
+                $"gate stepped by {step:0.000} at {t:0.0000}s (previous {previous:0.000}, now {value:0.000})");
+            previous = value;
+        }
+
+        Assert.True(maxStep <= 0.005f, $"gate stepped by {maxStep:0.000} between samples");
+    }
+
+    [Fact]
     public async Task Loop_wraps_at_the_end_and_does_not_report_track_end()
     {
         using var deck = await VocalsDeckAsync(0.25f, seconds: 2.0);
