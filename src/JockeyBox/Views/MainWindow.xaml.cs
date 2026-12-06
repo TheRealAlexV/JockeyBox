@@ -133,7 +133,7 @@ public partial class MainWindow : Window
         Closed += (_, _) => _vm.Downloads.StopPolling();
 
         // "Clear finished" now watches the feed from the console itself: the panel
-        // that offers the button owns the hook (see Views/MixerPanel.xaml.cs).
+        // that offers the button owns the hook (see Views/ActivityPanel.xaml.cs).
 
         // The catalogue pane's TreeView selection is wired inside LibraryPanel now: the
         // block that held the tree moved out of this window, and a panel owns its own
@@ -524,9 +524,9 @@ public partial class MainWindow : Window
     {
         var w = canvas.ActualWidth;
         // Defensive ceiling on the drawn shape as well as on the row: the strip is
-        // capped at 210 px, but a canvas handed more than this (a future layout, a
-        // host that stretches it) would draw peaks taller than any deck display
-        // needs, and the shape - not the box - is what the operator reads.
+        // capped by WaveformBandMax, but a canvas handed more than this (a future
+        // layout, a host that stretches it) would draw peaks taller than any deck
+        // display needs, and the shape - not the box - is what the operator reads.
         var h = Math.Min(canvas.ActualHeight, WaveformDrawMax);
         if (w <= 0 || h <= 0) return;
 
