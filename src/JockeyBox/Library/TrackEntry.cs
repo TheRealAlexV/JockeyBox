@@ -308,6 +308,9 @@ public static class VariantGlyphs
     public const string Backing = "\u25D0";  // ◐ voices kept, bed removed
     public const string Vocals = "\u266A";   // ♪ the sung part alone
 
+    /// <summary>The Studio's marked render: a mix with holes cut in the vocal.</summary>
+    public const string Gated = "\u25E7";    // ◧ half-filled block
+
     /// <summary>
     /// The view's "nothing here" mark: a row whose primary file is gone has no
     /// variant at all, and the badge strip still has to say so rather than sit
@@ -320,6 +323,7 @@ public static class VariantGlyphs
         AudioVariant.Karaoke => Karaoke,
         AudioVariant.Backing => Backing,
         AudioVariant.Vocals => Vocals,
+        AudioVariant.Gated => Gated,
         _ => Original,
     };
 }
