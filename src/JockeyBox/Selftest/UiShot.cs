@@ -300,7 +300,7 @@ internal static class UiShot
         }
         long firstFrameMs = firstFrameWatch.ElapsedMilliseconds;
 
-        // --uishot-seam waveform=160,deck.transport=90: move a seam the way the end
+        // --uishot-seam waveform=160,lib.playlists=180: move a seam the way the end
         // of a drag does, clamped and persisted. A first run proves the clamp and
         // writes settings.json; a second run without the flag proves the position
         // survived a restart by reading it back into the same probe line.

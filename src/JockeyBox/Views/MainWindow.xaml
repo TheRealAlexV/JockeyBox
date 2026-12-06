@@ -8,16 +8,16 @@
      MinHeight is the content's own floor, measured from the layout probes rather
      than guessed. At 1040 wide with no karaoke track the centre column needs
      36 (header) + 418 (deck block at its floor: cards 276, transport 60,
-     crossfader 50, two 16 px seam rows) + 16 (the waveform seam) + 84 (the
+     crossfader 50, two 16 px gaps) + 16 (the waveform seam) + 84 (the
      waveform floor) = 554 for the grid, plus the root ScrollViewer's 24 padding
      = 578 client, plus the window frame's ~31 = 609. A karaoke track's KARAOKE
      strip adds ~30, so 650 keeps a loaded karaoke pair on screen without a
      scrollbar. The card floor is the measured content (272 at both 1040 and
-     1400 wide) plus 4 px of slack. The waveform band is capped at 210
-     (WaveformBandMax in the code-behind), which is what makes this floor usable:
-     before the cap the band took every pixel a shorter window gave back, so
-     shrinking the window never shrank the peaks. The root ScrollViewer below is
-     the backstop for states that need more, such
+     1400 wide) plus 4 px of slack, and the cards sit ON that floor: they are not
+     stretched to fill the window. The waveform strip is the shell's elastic
+     element (cap in WaveformBandMax) - its peaks scale with height, so spare
+     height belongs there rather than inside a card as dead background. The root
+     ScrollViewer below is the backstop for states that need more, such
      as an expanded mixer dock. -->
 <Window x:Class="JockeyBox.Views.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -858,13 +858,15 @@
                      LYRIC, MIX, ROUTE, SRC, VIRT, DEV), so the only two sides left
                      to trade are the deck block and the capped waveform. -->
                 <!-- C4 sits between the deck block and the waveforms. The deck block
-                     is the star: it takes whatever the capped waveform strip does not
-                     need, so the leftover height lands on live card surface instead
-                     of a strip of window background under the peaks. Its MinHeight is
-                     the measured floor (see C2/C3 below) and is what makes the shell
-                     scroll rather than clip when the window is too short. -->
+                     keeps the star so a deliberately shortened waveform hands its
+                     height to the cards (an operator choice, not the default). At the
+                     default position the waveform band is sized to take every spare
+                     pixel, so the deck block lands exactly on its measured floor and
+                     the cards are 276 px tall instead of stretching into dead space.
+                     That floor is what makes the shell scroll rather than clip when
+                     the window is too short. -->
                 <Grid.RowDefinitions>
-                    <RowDefinition x:Name="DeckBlockRow" Height="*" MinHeight="470"/>    <!-- decks, transport, crossfader -->
+                    <RowDefinition x:Name="DeckBlockRow" Height="*" MinHeight="418"/>    <!-- decks, transport, crossfader -->
                     <RowDefinition Height="Auto"/>                                      <!-- C4 splitter -->
                     <RowDefinition x:Name="WaveformRow" Height="Auto" MinHeight="84"/>  <!-- waveforms -->
                 </Grid.RowDefinitions>
@@ -876,20 +878,20 @@
              The deck cards hold controls only: the two waveforms live in one shared
              full-width strip directly below them (A over B), so the peaks read at
              the full width of the window and the two decks line up beat for beat.
-             The cards take the height the capped waveform band leaves over; the two
-             seams inside the block let the operator trade it against the transport
-             and crossfader rows. -->
+             The cards sit at their measured content height; the transport and
+             crossfader are content-sized too, so their 16 px rows are breathing room,
+             not seams. The capped waveform is the only element that takes spare
+             height, and C4 is the one seam inside the block. -->
         <Grid Grid.Row="0">
-            <!-- C2 and C3 split this block. C2 sets the transport row's height and C3
-                 the crossfader's; the deck cards are the star, so growing either band
-                 shrinks the cards and shrinking it hands the height back. Both floors
-                 are the rows' own content heights, so neither band can be squeezed
-                 into clipping or dragged to zero. -->
+            <!-- The two 16 px rows used to hold C2 (cards/transport) and C3
+                 (transport/crossfader). Both bands are content-sized: growing one
+                 could only pad a control row with empty pixels and shrink the
+                 waveform, so the seams were removed and the rows kept as gaps. -->
             <Grid.RowDefinitions>
-                <RowDefinition x:Name="DeckCardsRow" Height="*" MinHeight="276"/>  <!-- deck cards -->
-                <RowDefinition Height="Auto"/>                                      <!-- C2 splitter -->
+                <RowDefinition x:Name="DeckCardsRow" Height="*" MinHeight="276"/>   <!-- deck cards -->
+                <RowDefinition Height="16"/>                                        <!-- gap -->
                 <RowDefinition x:Name="TransportRow" Height="Auto" MinHeight="46"/> <!-- transport -->
-                <RowDefinition Height="Auto"/>                                      <!-- C3 splitter -->
+                <RowDefinition Height="16"/>                                        <!-- gap -->
                 <RowDefinition x:Name="CrossfaderRow" Height="Auto" MinHeight="44"/><!-- crossfader -->
             </Grid.RowDefinitions>
 
@@ -950,9 +952,6 @@
              The snap buttons write the same bound property a drag does, so the
              fader moves (and a running crossfade ramp is cancelled) exactly as if
              a hand had grabbed it. -->
-        <!-- C3: between the transport row and the crossfader row. -->
-        <shell:ShellSplitter x:Name="TransportCrossfaderSeam" Grid.Row="3" Margin="0,4,0,0"/>
-
         <Border Grid.Row="4" Style="{StaticResource Card}" Padding="12,2" Margin="0,6,0,0">
             <Border.Resources>
                 <Style x:Key="CrossfaderSnapButton" TargetType="Button"
@@ -1120,9 +1119,6 @@
              Order in the deck block is now: deck cards, this transport,
              crossfader/mic/master, waveforms. These act on the active deck (the
              deck the lyrics clock follows). -->
-        <!-- C2: between the deck cards and the transport band. -->
-        <shell:ShellSplitter x:Name="CardsTransportSeam" Grid.Row="1" Margin="0,4,0,0"/>
-
         <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,6,0,0" Padding="12,6">
             <Grid>
                 <Grid.ColumnDefinitions>

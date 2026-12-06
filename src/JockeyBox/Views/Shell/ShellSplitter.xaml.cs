@@ -40,6 +40,9 @@ public partial class ShellSplitter : UserControl
     private double _applied;
     private double _otherMin;
 
+    /// <summary>What the seam was last asked for, so a host resize can re-clamp it.</summary>
+    private double _desired;
+
     public ShellSplitter()
     {
         InitializeComponent();
@@ -53,6 +56,13 @@ public partial class ShellSplitter : UserControl
 
     /// <summary>The floor the seam may be dragged to.</summary>
     public double Minimum => _min;
+
+    /// <summary>
+    /// Optional test for "this position means auto". When a completed drag lands on
+    /// such a value the seam stores 0 instead, so the layout is free to keep following
+    /// the window (the waveform's fill) rather than being pinned at that size.
+    /// </summary>
+    public Func<double, bool>? IsAuto { get; set; }
 
     /// <summary>The ceiling the seam may be dragged to.</summary>
     public double Maximum => _max;
@@ -88,7 +98,19 @@ public partial class ShellSplitter : UserControl
         Common(min, max, seam, name, settings);
         column.MinWidth = min;
         double saved = settings?.Seam(seam) ?? 0;
-        if (saved > 0) column.Width = new GridLength(Math.Clamp(saved, min, max));
+        if (saved > 0)
+        {
+            _desired = Math.Clamp(saved, min, max);
+            column.Width = new GridLength(_desired);
+        }
+
+        // A remembered width can outlive the dock it was dragged in: open the same
+        // panel in a narrower window and it would squeeze the table past that table's
+        // own minimum. The ceiling depends on the host's width, so re-clamp whenever
+        // the host changes size - without forgetting the position, so widening again
+        // restores it.
+        if (Parent is FrameworkElement host)
+            host.SizeChanged += (_, _) => Reclamp();
     }
 
     /// <summary>
@@ -135,13 +157,46 @@ public partial class ShellSplitter : UserControl
         }
     }
 
-    private void Apply(double size)
+    private void Apply(double size, bool fromUser = false)
     {
+        double current = Value;
         double clamped = Math.Clamp(size, _min, EffectiveMax());
+
+        // The ceiling can sit below where the layout put the seam: the rail's
+        // default is wider than a narrow dock can afford. Dragging toward the
+        // ceiling must not then move the seam the other way - it stays put.
+        if (fromUser && current > 0)
+        {
+            if (size > current && clamped < current) clamped = current;
+            else if (size < current && clamped > current) clamped = current;
+        }
+
         _applied = clamped;
-        if (_row is not null) _row.Height = new GridLength(clamped);
-        else if (_column is not null) _column.Width = new GridLength(clamped);
+        _desired = clamped;
+        Write(clamped);
         Changed?.Invoke(this, clamped);
+    }
+
+    /// <summary>
+    /// Re-apply the remembered position to the host's current width. Only columns
+    /// have a neighbour to protect, so only they call this (on the host's size
+    /// change); it never persists, so widening the dock again restores the position.
+    /// </summary>
+    private void Reclamp()
+    {
+        double desired = _desired > 0 ? _desired : Value;
+        if (desired <= 0) return;
+        double clamped = Math.Clamp(desired, _min, EffectiveMax());
+        if (Math.Abs(clamped - Value) < 0.5) return;
+        _desired = clamped;
+        _applied = clamped;
+        Write(clamped);
+    }
+
+    private void Write(double size)
+    {
+        if (_row is not null) _row.Height = new GridLength(size);
+        else if (_column is not null) _column.Width = new GridLength(size);
     }
 
     private void OnDragDelta(object sender, DragDeltaEventArgs e)
@@ -152,7 +207,7 @@ public partial class ShellSplitter : UserControl
         double delta = _column is not null ? e.HorizontalChange : e.VerticalChange;
         double current = _column is not null ? _column.ActualWidth : _row?.ActualHeight ?? 0;
         if (current <= 0) return;
-        Apply(current + delta);
+        Apply(current + delta, fromUser: true);
         e.Handled = true;
     }
 
@@ -178,7 +233,7 @@ public partial class ShellSplitter : UserControl
         };
         if (target is not { } size) return;
 
-        Apply(size);
+        Apply(size, fromUser: true);
         e.Handled = true;
     }
 
@@ -188,7 +243,7 @@ public partial class ShellSplitter : UserControl
     /// </summary>
     internal void MoveTo(double size)
     {
-        Apply(size);
+        Apply(size, fromUser: true);
         Persist();
     }
 
@@ -200,6 +255,18 @@ public partial class ShellSplitter : UserControl
         // settings.json would never hold what the operator sees.
         double value = _applied > 0 ? _applied : Value;
         if (value <= 0) return;
+
+        // A position that means "auto" is stored as 0, not as the pixel value it
+        // happens to be at this window size: otherwise a drag to the top would pin
+        // the band and stop it growing when the window is made taller.
+        if (IsAuto is { } isAuto && isAuto(value))
+        {
+            if (_settings.Seam(_seam) == 0) return;
+            _settings.SetSeam(_seam, 0);
+            _settings.Save();
+            return;
+        }
+
         if (Math.Abs(_settings.Seam(_seam) - value) < 0.5) return;
         _settings.SetSeam(_seam, value);
         _settings.Save();

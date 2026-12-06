@@ -550,7 +550,8 @@ public class AppSettings
 
     /// <summary>
     /// Splitter positions in the centre column and the library pane, keyed by seam
-    /// name ("lib.playlists", "deck.transport", "deck.crossfader", "waveform").
+    /// name ("lib.playlists", "waveform"). A key left by a seam this build no
+    /// longer has is dropped in <see cref="PostProcess"/>.
     /// A pixel size of 0 means "never dragged", which each seam answers with its
     /// own default.
     /// </summary>
@@ -875,6 +876,16 @@ public class AppSettings
         if (settings.NormalizeVirtualAsioBuses() > 0)
             Log.Warn("settings: more than one bus was flagged for the virtual ASIO ring; " +
                      "only the first in routing order can publish, so the rest were cleared");
+
+        // The transport and crossfader seams were removed: those bands are
+        // content-sized, so a stored height for either would be a value nothing
+        // reads. Drop the keys on load and rewrite once, so a control that no
+        // longer exists never leaves a setting behind (and a wider window cannot
+        // resurrect it).
+        settings.ShellSeams ??= new Dictionary<string, double>();
+        if (settings.ShellSeams.Remove("deck.transport")
+            | settings.ShellSeams.Remove("deck.crossfader"))
+            settings.Save();
         return settings;
     }
 
