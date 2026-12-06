@@ -474,10 +474,12 @@ public sealed class DeckSource : ISampleProvider, IDisposable
         VocalGate gate = VocalGate.Normalise(mutedRanges);
         Commands.Post(() =>
         {
-            // The summer only advances its gate clock while a gate is installed,
-            // so seed it from the playhead on the render thread when one arrives.
-            if (!_vocalGate.HasRanges && gate.HasRanges)
-                _gateFrame = (long)Math.Round(Position.SourceSeconds * _rate);
+            // No clock seed here: _gateFrame tracks the vocals reader's media
+            // position unconditionally (see SumProvider.Read), so it is already
+            // on the right frame when a gate arrives. Seeding from
+            // Position.SourceSeconds was wrong whenever the stretcher had
+            // consumed the reader ahead of the output clock — every boundary
+            // then landed late for the rest of the track.
             _vocalGate = gate;
         });
     }
@@ -1009,7 +1011,11 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             {
                 Samples.ReadFull(vocals, _deck._vocalsScratch, 0, count);
                 Samples.AddScaled(buffer, offset, _deck._vocalsScratch, 0, count, vocalsGain);
-                if (gate.HasRanges) _deck._gateFrame += count / _deck._channels;
+                // Advance even without a gate installed: the clock must be the
+                // reader's media position at all times, not only while a gate
+                // exists, or installing one mid-track starts from a stale frame
+                // (and drifts by the stretcher's lead when it is engaged).
+                _deck._gateFrame += count / _deck._channels;
             }
 
             // Unity-gain sum. Mix mode adds the original (weight 1) and the karaoke
