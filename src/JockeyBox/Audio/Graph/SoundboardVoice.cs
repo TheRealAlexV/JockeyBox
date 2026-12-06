@@ -219,7 +219,7 @@ public sealed class SoundboardBus : IDisposable
                 // inside Render, so skipping "not playing" voices here would never
                 // process the first Play after a cold load.
                 voice.Render(_busScratch, 0, frames);
-                Samples.AddScaled(dst, _busScratch, offset, samples, busGain);
+                Samples.AddScaled(dst, offset, _busScratch, 0, samples, busGain);
             }
             catch (Exception ex) { Log.Error("soundboard voice failed", ex); }
         }
