@@ -367,6 +367,14 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             FlushStages();
             Position.SetTrack(0);
             _durationSeconds = 0;
+            // Gate ranges and loop points are media positions in the file that
+            // is going away; the next track must not inherit either.
+            _vocalGate = VocalGate.Empty;
+            _gateFrame = 0;
+            _blockGateGain = 1f;
+            _loopEnabled = false;
+            _loopStartSeconds = 0;
+            _loopEndSeconds = 0;
             _state = DeckState.Empty;
             _error = null;
         });
@@ -873,6 +881,15 @@ public sealed class DeckSource : ISampleProvider, IDisposable
         _durationSeconds = prepared.DurationSeconds;
         Position.SetTrack(_durationSeconds);
         _gateFrame = 0;
+        // Swap reuses this DeckSource for the next track. A gate or loop left
+        // installed would mute the new song at the old song's timestamps and,
+        // worse, wrap it at the old loop points forever (HandleLoopBoundary
+        // returns true, so Ended never fires). Both are per-track state: clear.
+        _vocalGate = VocalGate.Empty;
+        _blockGateGain = 1f;
+        _loopEnabled = false;
+        _loopStartSeconds = 0;
+        _loopEndSeconds = 0;
         // A new pair starts in the mode the operator already chose, at rest.
         SnapStemWeights(StemMode);
         FlushStages();

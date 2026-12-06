@@ -228,6 +228,36 @@ public sealed class DeckTransportPrimitivesTests
     }
 
     [Fact]
+    public async Task Load_clears_the_previous_tracks_gate_and_loop()
+    {
+        using var deck = await VocalsDeckAsync(0.25f, seconds: 2.0);
+        deck.SetVocalGate(new[] { (0.1, 1.9) });
+        deck.SetLoop(0.5, 1.0);
+
+        // Both are live on the first track: the gate silences the vocals at
+        // 0.3 s, and the loop would keep 0.5..1.0 wrapping forever.
+        float[] probe = Render(deck, 0.4, out _);
+        Assert.Equal(0f, probe[(int)(0.3 * Rate) * 2]);
+
+        int ended = 0;
+        deck.Ended += _ => ended++;
+
+        string primary = TestAudio.WriteConstantWav(0.25f, 2.0, Rate);
+        string vocals = TestAudio.WriteConstantWav(0.25f, 2.0, Rate);
+        await deck.LoadAsync(primary, karaokePath: null, vocalsPath: vocals);
+
+        float[] output = Render(deck, 0.3, out _);
+        for (int i = (int)(0.05 * Rate); i < output.Length / 2; i++)
+            Assert.Equal(0.25f, output[i * 2]); // gate starts open on the new track
+
+        // 2.8 s total on a 2 s file: without the old loop the deck ends once;
+        // with the old loop still enabled it wraps at 1.0 forever and never ends.
+        Render(deck, 2.5, out _);
+        Assert.Equal(1, ended);
+        Assert.Equal(DeckSource.DeckState.Ended, deck.State);
+    }
+
+    [Fact]
     public async Task Render_with_a_gate_installed_adds_no_allocation()
     {
         string primary = TestAudio.WriteConstantWav(0.25f, 3.0, Rate);
