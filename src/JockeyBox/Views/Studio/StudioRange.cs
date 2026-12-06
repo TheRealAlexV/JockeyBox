@@ -205,7 +205,8 @@ public static class StudioRanges
     /// <c>settings_json</c> for a render: the exact ranges and their on/off state,
     /// plus the version, so a later reader can still tell what produced the file.
     /// </summary>
-    public static string ToSettingsJson(IEnumerable<StudioRangeItem>? ranges)
+    public static string ToSettingsJson(IEnumerable<StudioRangeItem>? ranges,
+        (string Backing, string Vocals)? sourceHashes = null)
     {
         var payload = new SettingsPayload(
             SettingsVersion,
@@ -213,7 +214,10 @@ public static class StudioRanges
                 .Where(r => r.DurationSeconds > 0.001)
                 .OrderBy(r => r.StartSeconds)
                 .Select(r => new RangePayload(Round(r.StartSeconds), Round(r.EndSeconds), r.Enabled))
-                .ToList());
+                .ToList(),
+            sourceHashes is { } hashes
+                ? new SourceHashesPayload(hashes.Backing, hashes.Vocals)
+                : null);
 
         return JsonSerializer.Serialize(payload);
     }
@@ -226,7 +230,15 @@ public static class StudioRanges
         try
         {
             var payload = JsonSerializer.Deserialize<SettingsPayload>(json);
-            if (payload?.Ranges is null) return Array.Empty<StudioRangeItem>();
+            if (payload is null) return Array.Empty<StudioRangeItem>();
+
+            // A shape written by a newer build may mean something different; do
+            // not silently reinterpret it as this version's ranges.
+            if (payload.Version > SettingsVersion)
+                throw new NotSupportedException(
+                    $"settings_json version {payload.Version} is newer than {SettingsVersion}; this build cannot read it.");
+
+            if (payload.Ranges is null) return Array.Empty<StudioRangeItem>();
 
             return payload.Ranges
                 .Where(r => r.End > r.Start)
@@ -250,9 +262,13 @@ public static class StudioRanges
     private static double Round(double seconds) =>
         Math.Round(Math.Max(0, seconds), 3, MidpointRounding.AwayFromZero);
 
-    private sealed record SettingsPayload(int Version, List<RangePayload> Ranges);
+    private sealed record SettingsPayload(int Version, List<RangePayload> Ranges,
+        SourceHashesPayload? SourceHashes = null);
 
     private sealed record RangePayload(double Start, double End, bool Enabled);
+
+    /// <summary>sha256 of each source stem, taken before the render runs.</summary>
+    private sealed record SourceHashesPayload(string Backing, string Vocals);
 
     internal static string FormatSeconds(double seconds) =>
         Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture);

@@ -1213,6 +1213,7 @@ public sealed class TrackMetadataStore : IDisposable
                     // A missing array (older file) deserialises to null here and
                     // becomes an empty list, so those files keep loading.
                     LyricEdits = NormalizeEdits(raw.LyricEdits),
+                    LyricLineTimings = NormalizeTimings(raw.LyricLineTimings),
                     Sections = new List<LyricOffsetSection>(),
                     UpdatedUtc = raw.UpdatedUtc,
                 };
