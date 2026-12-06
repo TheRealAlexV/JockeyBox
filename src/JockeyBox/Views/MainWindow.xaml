@@ -818,8 +818,8 @@
                                       ToolTip="Open the lyrics pane: the current track's lines"/>
                         <ToggleButton x:Name="DockToggle" Style="{StaticResource RailButton}"
                                       Content="MIX" Click="OnDockToggleClick"
-                                      AutomationProperties.Name="Mixer dock: strips, soundboard, cue bank, jobs"
-                                      ToolTip="Open the mixer dock: strips and EQ, soundboard, cue bank, jobs"/>
+                                      AutomationProperties.Name="Mixer dock: strips, soundboard, cue bank"
+                                      ToolTip="Open the mixer dock: strips and EQ, soundboard, cue bank"/>
                         <TextBlock Text="PANEL" FontSize="8" Margin="2,6,0,4"
                                    Foreground="{StaticResource TextDimBrush}"/>
                         <ToggleButton x:Name="RailRoutingToggle" Style="{StaticResource RailButton}"
