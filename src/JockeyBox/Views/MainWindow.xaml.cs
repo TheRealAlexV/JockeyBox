@@ -133,7 +133,7 @@ public partial class MainWindow : Window
         Closed += (_, _) => _vm.Downloads.StopPolling();
 
         // "Clear finished" now watches the feed from the console itself: the panel
-        // that offers the button owns the hook (see Views/MixerPanel.xaml.cs).
+        // that offers the button owns the hook (see Views/ActivityPanel.xaml.cs).
 
         // The catalogue pane's TreeView selection is wired inside LibraryPanel now: the
         // block that held the tree moved out of this window, and a panel owns its own
@@ -160,19 +160,23 @@ public partial class MainWindow : Window
     /// spare pixel a taller window gives back belongs here, where the peaks scale
     /// with it, instead of inside a card as dead background. At 1400x900 the band is
     /// 406 and each lane draws ~150 px of peaks; at 1600x1000 it is 506 (~190 px);
-    /// at a 1080p maxed window it is ~546. 640 is a guard for very tall windows, not
-    /// a working position: the deck cards would start taking a cushion again only
-    /// past ~1200 px of window height.
+    /// at a 1080p maxed window it is ~546. The cap has to sit above the tallest
+    /// working height: the operator's 1396 px display gives the maximized window
+    /// ~900 px of room, and a 640 cap left the rest to the cards as a ~540 px card
+    /// around ~272 px of content. 900 is a guard for screens taller than that, not a
+    /// working position: past ~1400 px of window height the cards take a cushion
+    /// again, deliberately, because a waveform band taller than this reads as an
+    /// empty box.
     /// </summary>
-    private const double WaveformBandMax = 640;
+    private const double WaveformBandMax = 900;
 
     /// <summary>
     /// Ceiling on the drawn waveform itself, in pixels. It has to keep up with the
-    /// band cap or a taller band would sit half-empty: at 640 the band leaves each
-    /// canvas ~260 px, so 320 lets the shape fill the box. The shape, not the box,
-    /// is what the operator reads.
+    /// band cap or a taller band would sit half-empty: the 900 cap leaves each lane
+    /// ~446 px, so 460 lets the shape fill the box at every working size. The shape,
+    /// not the box, is what the operator reads.
     /// </summary>
-    private const double WaveformDrawMax = 320;
+    private const double WaveformDrawMax = 460;
 
     /// <summary>What the C4 seam row costs the centre column (12 px bar + 4 margin).</summary>
     private const double SeamRow = 16;
@@ -524,9 +528,9 @@ public partial class MainWindow : Window
     {
         var w = canvas.ActualWidth;
         // Defensive ceiling on the drawn shape as well as on the row: the strip is
-        // capped at 210 px, but a canvas handed more than this (a future layout, a
-        // host that stretches it) would draw peaks taller than any deck display
-        // needs, and the shape - not the box - is what the operator reads.
+        // capped by WaveformBandMax, but a canvas handed more than this (a future
+        // layout, a host that stretches it) would draw peaks taller than any deck
+        // display needs, and the shape - not the box - is what the operator reads.
         var h = Math.Min(canvas.ActualHeight, WaveformDrawMax);
         if (w <= 0 || h <= 0) return;
 

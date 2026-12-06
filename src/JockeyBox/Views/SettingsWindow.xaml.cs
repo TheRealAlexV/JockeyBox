@@ -63,6 +63,14 @@ public partial class SettingsWindow : Window
     private readonly bool _deferAudioScan;
     /// <summary>True while the deferred scan is in flight; Save must not read the placeholders.</summary>
     private bool _audioScanPending;
+    /// <summary>
+    /// True when the deferred scan, or the pass that applies its result, failed. The
+    /// failure handler clears the mic rows and fills the routing boxes from a list it
+    /// could not read, so Save must keep its hands off the routing, delay and mic
+    /// fields for the rest of the dialog's life: writing them would store an empty mic
+    /// list over the saved one and mark every route as the operator's choice.
+    /// </summary>
+    private bool _audioScanFailed;
     private bool _windowClosed;
     /// <summary>Guards batched row rendering against a newer render clearing the panel.</summary>
     private int _micRenderGeneration;
@@ -154,8 +162,16 @@ public partial class SettingsWindow : Window
     /// The five routing combos. Split from the rest so the deferred scan can apply a
     /// list that arrived after the window was already on screen.
     /// </summary>
-    private void ApplyOutputDevices(IReadOnlyList<AudioDeviceInfo> devices, AppSettings settings)
+    private void ApplyOutputDevices(IReadOnlyList<AudioDeviceInfo> devices, AppSettings settings,
+                                    bool interactive = true)
     {
+        // A failed scan still fills the boxes with the saved routes (so the operator
+        // can read them) but leaves them inert: Save will not write them, and a live
+        // control whose edit is discarded is worse than a locked one that shows the
+        // stored value.
+        foreach (var box in RoutingBoxes()) box.IsEnabled = interactive;
+        foreach (var box in DeviceDelayBoxes()) box.IsEnabled = interactive;
+
         FillDeviceBox(MainOutputBox, devices, settings.MainOutputDeviceId);
         FillDeviceBox(KaraokeAidOutputBox, devices, settings.KaraokeAidOutputDeviceId);
         FillDeviceBox(RecordingOutputBox, devices, settings.RecordingOutputDeviceId);
@@ -213,12 +229,9 @@ public partial class SettingsWindow : Window
 
     private void ShowAudioScanPending()
     {
-        foreach (var box in new[]
-                 {
-                     MainOutputBox, KaraokeAidOutputBox, RecordingOutputBox,
-                     SoundboardOutputBox, MonitorOutputBox,
-                 })
+        foreach (var box in RoutingBoxes())
         {
+            box.IsEnabled = false;
             box.Items.Clear();
             box.Items.Add(new ComboBoxItem
             {
@@ -229,6 +242,12 @@ public partial class SettingsWindow : Window
             box.SelectedIndex = 0;
         }
 
+        // The delay boxes are text inputs: if they stayed live, Save skips their
+        // values while the scan is pending, so anything typed would vanish without a
+        // word. They are inert for the same span as the combos and live again when a
+        // successful apply lands.
+        foreach (var box in DeviceDelayBoxes()) box.IsEnabled = false;
+
         MicListPanel.Children.Clear();
         MicListPanel.Children.Add(new TextBlock
         {
@@ -237,6 +256,18 @@ public partial class SettingsWindow : Window
             Margin = new Thickness(0, 2, 0, 6),
         });
     }
+
+    private ComboBox[] RoutingBoxes() =>
+    [
+        MainOutputBox, KaraokeAidOutputBox, RecordingOutputBox,
+        SoundboardOutputBox, MonitorOutputBox,
+    ];
+
+    private TextBox[] DeviceDelayBoxes() =>
+    [
+        MainOutputDelayBox, KaraokeAidOutputDelayBox, RecordingOutputDelayBox,
+        SoundboardOutputDelayBox, MonitorOutputDelayBox,
+    ];
 
     private async void OnAudioScanLoaded(object sender, RoutedEventArgs e)
     {
@@ -306,14 +337,16 @@ public partial class SettingsWindow : Window
     private void ShowAudioScanFailed()
     {
         _audioScanPending = false;
+        _audioScanFailed = true;
         _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
-        ApplyOutputDevices(Array.Empty<AudioDeviceInfo>(), _settings);
+        ApplyOutputDevices(Array.Empty<AudioDeviceInfo>(), _settings, interactive: false);
         _micRows.Clear();
         _micRenderGeneration++;
         MicListPanel.Children.Clear();
         MicListPanel.Children.Add(new TextBlock
         {
-            Text = "Audio devices could not be read. Every route stays as saved; see the log.",
+            Text = "Audio devices could not be read. Routing, delay and microphone settings "
+                   + "stay as saved and this window will not change them; see the log.",
             Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
             Margin = new Thickness(0, 2, 0, 6),
         });
@@ -508,7 +541,7 @@ public partial class SettingsWindow : Window
     {
         // The initial scan owns the lists until it lands; a hotplug arriving in that
         // window would enumerate on the UI thread and race the scan's apply pass.
-        if (_audioScanPending || _windowClosed) return;
+        if (_audioScanPending || _audioScanFailed || _windowClosed) return;
 
         var devices = _listOutputs();
         foreach (var box in new[]
@@ -1284,7 +1317,10 @@ public partial class SettingsWindow : Window
         // A deferred dialog may not have its device lists yet: the combos hold a
         // placeholder and the mic rows are empty, so writing them would turn every
         // route into None and drop every saved mic. Leave those to the stored copy.
-        if (!_audioScanPending)
+        // The same holds after a failed scan: its handler clears the rows and fills
+        // the combos from a list it could not read, so they no longer describe the
+        // devices and must not be written either (see ShowAudioScanFailed).
+        if (!_audioScanPending && !_audioScanFailed)
         {
             _settings.AudioRoutingConfigured = true;
             _settings.MainOutputDeviceId = SelectedDeviceId(MainOutputBox);
@@ -1307,7 +1343,7 @@ public partial class SettingsWindow : Window
         // MicDeviceSettings record, so a save can never resurrect a device the
         // operator unticked. Devices that are not plugged in keep their saved row
         // (rendered as "Saved device (not connected)").
-        if (!_audioScanPending)
+        if (!_audioScanPending && !_audioScanFailed)
         {
             _settings.MicDevices = CollectMicDevices();
             // An explicit choice (including "None") is final: the one-time default

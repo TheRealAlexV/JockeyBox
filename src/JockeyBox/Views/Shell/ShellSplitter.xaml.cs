@@ -234,6 +234,7 @@ public partial class ShellSplitter : UserControl
         if (target is not { } size) return;
 
         Apply(size, fromUser: true);
+        Persist();
         e.Handled = true;
     }
 
