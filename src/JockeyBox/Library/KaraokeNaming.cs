@@ -179,6 +179,45 @@ public static class KaraokeNaming
     /// probed. Matching is case-insensitive on the marker only; the file system
     /// decides the rest.</para>
     /// </summary>
+    /// <summary>
+    /// Optional manifest reader, registered once at boot when
+    /// <c>library.db</c> is live: given the source file's path, it returns the
+    /// stem kinds recorded in <c>karaoke_assets</c> (empty when the track has no
+    /// rows). Null - the default, and the only value in tests and JSON-only
+    /// builds - keeps discovery on filenames alone, so an existing library
+    /// behaves exactly as before v8.
+    ///
+    /// <para>When a track does have rows the manifest decides <em>which</em>
+    /// stems exist; the naming rule still decides <em>where</em> they are, and a
+    /// recorded stem whose conventional file is gone is not offered, because it
+    /// could not play.</para>
+    /// </summary>
+    public static Func<string, IReadOnlyList<AudioVariant>>? ManifestLookup { get; set; }
+
+    /// <summary>The <c>karaoke_assets.kind</c> string of a render ("" for the original).</summary>
+    public static string KindOf(AudioVariant variant) => variant switch
+    {
+        AudioVariant.Karaoke => "karaoke",
+        AudioVariant.Backing => "backing",
+        AudioVariant.Vocals => "vocals",
+        _ => "",
+    };
+
+    /// <summary>The variant a stored <c>kind</c> names, or null for an unknown value.</summary>
+    public static AudioVariant? VariantOfKind(string? kind) => kind?.ToLowerInvariant() switch
+    {
+        "karaoke" => AudioVariant.Karaoke,
+        "backing" => AudioVariant.Backing,
+        "vocals" => AudioVariant.Vocals,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The takes on disk for one source file: <see cref="AudioVariant.Original"/>
+    /// when the file itself exists, then one entry per sibling render in enum
+    /// order: <see cref="AudioVariant.Karaoke"/>, <see cref="AudioVariant.Backing"/>,
+    /// <see cref="AudioVariant.Vocals"/>.
+    /// </summary>
     public static IReadOnlyList<AudioVariant> DiscoverVariants(string? primaryAudioPath)
     {
         var found = new List<AudioVariant>(4);
@@ -189,6 +228,23 @@ public static class KaraokeNaming
         var folder = Path.GetDirectoryName(primaryAudioPath) ?? "";
         var stem = BaseFileName(primaryAudioPath);
         if (folder.Length == 0 || stem.Length == 0) return found;
+
+        // The manifest is the authority when this track has rows; filenames are
+        // the fallback for everything the backfill has not seen (and for a
+        // JSON-only build, where the lookup is null).
+        var manifest = ManifestLookup?.Invoke(primaryAudioPath);
+        if (manifest is { Count: > 0 })
+        {
+            foreach (var variant in manifest)
+            {
+                var marker = MarkerOf(variant);
+                if (marker.Length > 0 && !found.Contains(variant)
+                    && VariantExists(folder, stem, marker))
+                    found.Add(variant);
+            }
+            found.Sort();
+            return found;
+        }
 
         if (VariantExists(folder, stem, Marker)) found.Add(AudioVariant.Karaoke);
         if (VariantExists(folder, stem, BackingMarker)) found.Add(AudioVariant.Backing);

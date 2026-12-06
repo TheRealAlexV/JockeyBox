@@ -1,4 +1,5 @@
 using System.Globalization;
+using JockeyBox.Library;
 
 namespace JockeyBox.Data;
 
@@ -109,6 +110,24 @@ public static class LibraryBoot
             }
 
             var snapshot = PublishSnapshot(db);
+
+            // v8: fill karaoke_assets from the filenames the library already
+            // has, then make the manifest the discovery authority. The backfill
+            // runs before the lookup is registered so it still walks filenames.
+            var assets = new KaraokeAssetRepository(db);
+            try
+            {
+                var backfilled = KaraokeAssetBackfill.Run(db, assets);
+                if (backfilled > 0) Tools.Log.Info($"karaoke assets: backfilled {backfilled} legacy stems");
+                KaraokeNaming.ManifestLookup = assets.KindsForPath;
+            }
+            catch (Exception ex)
+            {
+                // A stem row must never take the library down: without the
+                // lookup, discovery stays on filenames exactly as before v8.
+                Tools.Log.Warn($"karaoke assets: backfill failed ({ex.Message}); discovery stays on filenames");
+            }
+
             started.Stop();
 
             var report = new LibraryBootReport

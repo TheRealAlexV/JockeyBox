@@ -90,7 +90,9 @@ public sealed class PairHotCueTests
             using var db = new JockeyBoxDatabase(path);
             db.Initialize();
 
-            Assert.Equal(7, db.Read(conn =>
+            // The v6 file lands on whatever schema this build understands, not
+            // on the 7 that was latest when the test was written.
+            Assert.Equal(JockeyBoxDatabase.SchemaVersion, db.Read(conn =>
                 Convert.ToInt32(JockeyBoxDatabase.Scalar(conn, "PRAGMA user_version;"))));
 
             // Additive only: the v6 rows are exactly where they were.
