@@ -249,6 +249,14 @@ public sealed class VariantAvailability
     public string? PathFor(AudioVariant variant) =>
         Has(variant) ? KaraokeNaming.VariantPathFor(_source, variant) : null;
 
+    public static readonly IReadOnlyList<AudioVariant> MenuVariants = new[]
+    {
+        AudioVariant.Original,
+        AudioVariant.Karaoke,
+        AudioVariant.Backing,
+        AudioVariant.Vocals,
+    };
+
     /// <summary>Read the ledger for a track's source file.</summary>
     public static VariantAvailability From(string? musicPath)
     {
@@ -256,7 +264,7 @@ public sealed class VariantAvailability
 
         var present = KaraokeNaming.DiscoverVariants(musicPath);
         var all = new List<VariantSlot>(4);
-        foreach (var variant in Enum.GetValues<AudioVariant>())
+        foreach (var variant in MenuVariants)
         {
             var exists = present.Contains(variant);
             all.Add(new VariantSlot(

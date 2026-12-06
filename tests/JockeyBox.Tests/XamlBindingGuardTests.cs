@@ -82,6 +82,7 @@ public sealed class XamlBindingGuardTests
         ["EditLyricLineDialog.xaml"] = null,
         ["MoveTrackDialog.xaml"] = null,
         ["RenameTrackDialog.xaml"] = null,
+        ["KaraokeStudioWindow.xaml"] = typeof(JockeyBox.Views.Studio.KaraokeStudioViewModel),
     };
 
     [Fact]

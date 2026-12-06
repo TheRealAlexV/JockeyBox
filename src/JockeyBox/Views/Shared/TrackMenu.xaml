@@ -158,6 +158,13 @@
         <MenuItem Header="Make Karaoke Version"
                   AutomationProperties.Name="Make Karaoke Version"
                   Visibility="{Binding PlacementTarget.Tag.CanChooseKaraokeMode, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource MenuVisibility}}">
+            <!-- Wave 3: Karaoke Track Studio at the TOP of the submenu -->
+            <MenuItem Header="Karaoke Track Studio"
+                      AutomationProperties.Name="Karaoke Track Studio"
+                      Command="{Binding PlacementTarget.Tag.OpenKaraokeStudio, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      Visibility="{Binding PlacementTarget.Tag.CanOpenKaraokeStudio, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource MenuVisibility}}"/>
+            <Separator Visibility="{Binding PlacementTarget.Tag.CanOpenKaraokeStudio, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource MenuVisibility}}"/>
+
             <!-- Each mode reads the row the surface selected, so no
                  CommandParameter is needed here (see TrackMenuCapabilities).
                  Header is a record so the shared VariantMenuItemHeader template
