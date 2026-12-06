@@ -28,6 +28,7 @@ internal sealed class StudioAudioHost : IDisposable
     private readonly AudioEngine _engine = new();
     private readonly DeckChannel _channel;
     private int _disposed;
+    private bool _offlineTest;
 
     public StudioAudioHost(AppSettings settings)
     {
@@ -59,13 +60,29 @@ internal sealed class StudioAudioHost : IDisposable
     /// still loaded as the deck's primary file, which keeps the deck's clock and
     /// duration honest and is what the render re-mixes against.
     /// </summary>
-    public async Task OpenAsync(string backingPath, string? vocalsPath, CancellationToken ct = default)
+    public async Task OpenAsync(string backingPath, string? vocalsPath,
+        IReadOnlyList<(TimeSpan Start, TimeSpan End)>? gate = null,
+        CancellationToken ct = default)
     {
-        string? device = _settings.MainOutputDeviceId;
-        if (string.IsNullOrWhiteSpace(device))
+        // The Studio is an audition: it must never be heard through the house PA.
+        // Monitor wins when configured; otherwise the main output is the only
+        // audible option and the status line says so.
+        string? monitor = _settings.MonitorOutputDeviceId;
+        bool useMonitor = !string.IsNullOrWhiteSpace(monitor);
+        string? device = useMonitor ? monitor : _settings.MainOutputDeviceId;
+        string which = useMonitor ? "monitor" : "main";
+
+        if (_offlineTest)
         {
-            OutputStatus = "no main output device configured; preview is silent";
-            Log.Warn("studio preview: no main output device in settings");
+            OutputAvailable = true;
+            OutputStatus = "offline (test)";
+        }
+        else if (string.IsNullOrWhiteSpace(device))
+        {
+            OutputStatus = useMonitor
+                ? "monitor output not configured and no main output device; preview is silent"
+                : "no main output device configured; preview is silent";
+            Log.Warn("studio preview: no output device in settings");
         }
         else
         {
@@ -76,22 +93,42 @@ internal sealed class StudioAudioHost : IDisposable
             }
             catch (Exception ex)
             {
-                Log.Error("studio preview: could not open the main output", ex);
+                Log.Error($"studio preview: could not open the {which} output", ex);
             }
 
             OutputAvailable = _engine.IsRunning;
             OutputStatus = OutputAvailable
-                ? _engine.DescribeOutputs()
-                : "main output did not open; preview is silent";
+                ? $"{which} output · {_engine.DescribeOutputs()}"
+                : $"{which} output did not open; preview is silent";
         }
 
         _channel.SetOutputAvailable(OutputAvailable);
         _engine.DeckAVolume = 1f;
 
         ct.ThrowIfCancellationRequested();
-        _channel.Load(backingPath, karaokePath: null, vocalsPath: vocalsPath);
+        // Await the load: the deck posts its reader swap when the decode finishes,
+        // and Swap() clears any gate already installed. Returning before that
+        // would let the caller's gate land first and be wiped.
+        await _channel.LoadAsync(backingPath, karaokePath: null, vocalsPath: vocalsPath).ConfigureAwait(true);
         _channel.SetStemMode(StemKind.Vocals, rampMs: 0);
         _engine.DeckA.SetVocalsGain(1f);
+
+        // Queued after the swap by construction (the load above completed and
+        // posted it), never back to back with it and hoping for the best.
+        _channel.SetVocalGate(gate ?? Array.Empty<(TimeSpan, TimeSpan)>());
+    }
+
+    /// <summary>Test seam: pretend an output exists so the load path runs headless.</summary>
+    internal void UseOfflineOutputForTest() => _offlineTest = true;
+
+    /// <summary>Test seam: the gate the deck reports at a media position.</summary>
+    internal float PreviewGateGainAt(double seconds) => _engine.DeckA.VocalGateGainAt(seconds);
+
+    /// <summary>Test seam: drain the deck's command queue (a render read does this).</summary>
+    internal void PumpPreviewForTest()
+    {
+        var buffer = new float[AudioEngine.BlockFrames * AudioEngine.Channels];
+        _engine.DeckA.Read(buffer, 0, buffer.Length);
     }
 
     public void Play() => _channel.Play();
@@ -160,6 +197,12 @@ internal static class StudioRenderer
     /// <summary>The model id recorded on every Studio render.</summary>
     public const string Model = "studio-gate/v1";
 
+    /// <summary>
+    /// Test seam: replaces the ffmpeg encode step so the render path (passes,
+    /// math, manifest row) can be asserted without an external encoder.
+    /// </summary>
+    internal static Func<float[], string, CancellationToken, Task>? EncoderOverride { get; set; }
+
     public static async Task<StudioRenderResult> RenderAsync(
         StudioRenderRequest request,
         IProgress<(double Percent, string Stage)>? progress,
@@ -178,6 +221,14 @@ internal static class StudioRenderer
         if (!File.Exists(request.BackingPath))
             return Fail($"The backing file is missing: {request.BackingPath}", settingsJson);
 
+        // A vocals-only track resolves its backing to the original song (no
+        // instrumental stem exists). Rendering that would mix the gated vocal
+        // against a bed that already contains it: the file keeps the vocals,
+        // doubled, and registers as ready. Refuse instead of shipping silence.
+        if (SameFile(request.BackingPath, request.SourcePath))
+            return Fail("This track has no instrumental stem — its backing is the original song, " +
+                        "so a gated render would keep the vocals. Render an instrumental stem first.", settingsJson);
+
         double seconds;
         try
         {
@@ -192,6 +243,12 @@ internal static class StudioRenderer
             return Fail("The vocal stem is too short to render.", settingsJson);
 
         var rangesSeconds = gate.Select(r => (r.Start, r.End)).ToList();
+
+        // Provenance is taken before the passes, and for both stems: the vocals
+        // hash alone could not detect a backing that changed underneath a render.
+        string backingHash = TryHash(request.BackingPath);
+        string vocalsHash = TryHash(request.VocalsPath);
+        settingsJson = StudioRanges.ToSettingsJson(ranges, (backingHash, vocalsHash));
 
         float[] gated;
         float[] open;
@@ -225,6 +282,11 @@ internal static class StudioRenderer
 
             gated = StudioRenderMath.Sum(bed, vocalsGated);
             open = StudioRenderMath.Sum(bed, vocalsOpen);
+            // Two near-full-scale stems summed as float can exceed ±1 and libmp3lame
+            // hard-clips on encode. Shape before measuring so the reported delta
+            // describes the file that is actually written.
+            Samples.SoftLimit(gated, 0, gated.Length);
+            Samples.SoftLimit(open, 0, open.Length);
             var bedRms = StudioRenderMath.Rms(bed, AudioEngine.Channels, AudioEngine.Rate, rangesSeconds);
             var vocRms = StudioRenderMath.Rms(vocalsOpen, AudioEngine.Channels, AudioEngine.Rate, rangesSeconds);
             var gatedVocRms = StudioRenderMath.Rms(vocalsGated, AudioEngine.Channels, AudioEngine.Rate, rangesSeconds);
@@ -253,7 +315,7 @@ internal static class StudioRenderer
 
         try
         {
-            await EncodeAsync(gated, output, ct).ConfigureAwait(false);
+            await (EncoderOverride ?? EncodeAsync)(gated, output, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -262,16 +324,6 @@ internal static class StudioRenderer
 
         long durationMs = (long)Math.Round(
             (double)gated.Length / AudioEngine.Channels / AudioEngine.Rate * 1000);
-        string hash;
-        try
-        {
-            hash = HashFile(request.VocalsPath);
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"studio: could not hash the source stem: {ex.Message}");
-            hash = "";
-        }
 
         try
         {
@@ -283,7 +335,9 @@ internal static class StudioRenderer
                 OffsetMs = 0,
                 AddedUtc = DateTime.UtcNow,
                 Model = Model,
-                SourceHash = hash,
+                // The column keeps its original meaning: the vocal stem's hash.
+                // The backing stem's hash lives in settings_json next to it.
+                SourceHash = vocalsHash,
                 SettingsJson = settingsJson,
                 Status = "ready",
                 DurationMs = durationMs,
@@ -376,6 +430,16 @@ internal static class StudioRenderer
             spin.SpinOnce();
         }
 
+        // The offline loop swallows its own exceptions (StopOnError) and leaves
+        // _running false, so "it stopped" is not "it finished". A pass that died
+        // mid-way is shorter than the requested length; encoding it would register
+        // a truncated file as ready.
+        ct.ThrowIfCancellationRequested();
+        long capturedFrames = (long)blocks.Count * AudioEngine.BlockFrames;
+        if (capturedFrames < totalFrames - AudioEngine.BlockFrames)
+            throw new InvalidOperationException(
+                $"offline render stopped early: captured {capturedFrames} of {totalFrames} frames");
+
         int length = blocks.Sum(b => b.Length);
         var output = new float[length];
         int at = 0;
@@ -436,5 +500,31 @@ internal static class StudioRenderer
         using var stream = File.OpenRead(path);
         var hash = System.Security.Cryptography.SHA256.HashData(stream);
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static string TryHash(string path)
+    {
+        try
+        {
+            return HashFile(path);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"studio: could not hash {Path.GetFileName(path)}: {ex.Message}");
+            return "";
+        }
+    }
+
+    private static bool SameFile(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+        try
+        {
+            return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }

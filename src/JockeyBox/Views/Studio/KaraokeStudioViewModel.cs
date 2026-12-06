@@ -119,6 +119,43 @@ public sealed partial class KaraokeStudioViewModel : ObservableObject, IDisposab
             Interval = TimeSpan.FromMilliseconds(100),
         };
         _tick.Tick += (_, _) => OnTick();
+        KaraokeAssetRepository.Written += OnManifestWritten;
+    }
+
+    /// <summary>
+    /// Test seam: inject the manifest repository and track id without a library
+    /// boot (the production constructor reads both from <see cref="LibraryDatabase"/>).
+    /// </summary>
+    internal KaraokeStudioViewModel(TrackEntry track, AppSettings settings,
+        TrackMetadataStore metadata, LyricsService lyrics, KaraokeAssetRepository? assets, long trackId)
+        : this(track, settings, metadata, lyrics)
+    {
+        _assets = assets;
+        _trackId = trackId;
+    }
+
+    internal void RefreshStemsForTest() => RefreshStems();
+
+    /// <summary>
+    /// A stem row was written (backfill, render or another window). Refresh so the
+    /// list does not stay empty waiting for a reopen. Marshalled to the UI thread
+    /// because the backfill writes from a worker.
+    /// </summary>
+    private void OnManifestWritten(long trackId)
+    {
+        if (trackId != _trackId || Volatile.Read(ref _disposed) != 0) return;
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            RefreshStems();
+            return;
+        }
+
+        dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (Volatile.Read(ref _disposed) == 0) RefreshStems();
+        }));
     }
 
     // ---------------------------------------------------------------- identity
@@ -276,14 +313,21 @@ public sealed partial class KaraokeStudioViewModel : ObservableObject, IDisposab
         }
     }
 
-    /// <summary>The stems panel is the manifest. A filename probe is only the fallback for a track the database has never seen.</summary>
+    /// <summary>
+    /// The stems panel is the manifest when it has rows; an empty manifest (first
+    /// launch, before the backfill has written anything) falls back to filename
+    /// discovery so the operator sees what is on disk without waiting. The list
+    /// refreshes by itself when a row is written (see the manifest event).
+    /// </summary>
     private void RefreshStems()
     {
         Stems.Clear();
+        bool manifestHasRows = false;
         if (_assets is not null && _trackId > 0)
         {
             foreach (var asset in _assets.GetAll(_trackId))
             {
+                manifestHasRows = true;
                 Stems.Add(new StudioStemRow
                 {
                     Variant = asset.Variant,
@@ -299,7 +343,7 @@ public sealed partial class KaraokeStudioViewModel : ObservableObject, IDisposab
                 });
             }
 
-            return;
+            if (manifestHasRows) return;
         }
 
         if (_track.MusicPath is null) return;
@@ -393,9 +437,14 @@ public sealed partial class KaraokeStudioViewModel : ObservableObject, IDisposab
 
         _audio?.Dispose();
         _audio = new StudioAudioHost(_settings);
+        var gate = GateEnabled
+            ? StudioRanges.Gate(Ranges)
+                .Select(r => (TimeSpan.FromSeconds(r.Start), TimeSpan.FromSeconds(r.End)))
+                .ToList()
+            : new List<(TimeSpan, TimeSpan)>();
         try
         {
-            await _audio.OpenAsync(BackingPath, VocalsPath, _lifetime.Token).ConfigureAwait(true);
+            await _audio.OpenAsync(BackingPath, VocalsPath, gate, _lifetime.Token).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
@@ -408,7 +457,6 @@ public sealed partial class KaraokeStudioViewModel : ObservableObject, IDisposab
             ? $"preview ready — vocals only · {_audio.OutputStatus}"
             : $"preview silent — {_audio.OutputStatus}";
 
-        ApplyGate();
         ApplyLoop();
     }
 
@@ -929,6 +977,7 @@ public sealed partial class KaraokeStudioViewModel : ObservableObject, IDisposab
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
         _tick.Stop();
+        KaraokeAssetRepository.Written -= OnManifestWritten;
         try { _lifetime.Cancel(); } catch { /* already gone */ }
         _audio?.Dispose();
         _audio = null;

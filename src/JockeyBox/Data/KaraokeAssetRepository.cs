@@ -74,6 +74,13 @@ public sealed class KaraokeAssetRepository
 
     public KaraokeAssetRepository(JockeyBoxDatabase db) => _db = db;
 
+    /// <summary>
+    /// Raised (with the track id) after any stem write. Static on purpose: the
+    /// backfill writes through its own repository instance, and an open Studio
+    /// window has to hear about it wherever it came from.
+    /// </summary>
+    public static event Action<long>? Written;
+
     /// <summary>Every stem of one track, ordered by kind.</summary>
     public IReadOnlyList<KaraokeAsset> GetAll(long trackId)
     {
@@ -200,6 +207,7 @@ public sealed class KaraokeAssetRepository
         // row carries, so the cheapest correct invalidation is to drop it all.
         // Writes are rare (a render or a backfill), reads are per UI row.
         _kinds.Clear();
+        Written?.Invoke(asset.TrackId);
     }
 
     /// <summary>Remove one stem row. False when it was not there.</summary>
@@ -216,7 +224,11 @@ public sealed class KaraokeAssetRepository
             cmd.Parameters.AddWithValue("@kind", kind);
             return cmd.ExecuteNonQuery() > 0;
         });
-        if (removed) _kinds.Clear();
+        if (removed)
+        {
+            _kinds.Clear();
+            Written?.Invoke(trackId);
+        }
         return removed;
     }
 

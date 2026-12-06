@@ -59,13 +59,15 @@ public sealed class KaraokeStudioTests : IDisposable
     {
         var item = new StudioRangeItem(10.0, 12.0, enabled: true);
 
-        // Nudge start forward almost to end
+        // Nudge start forward almost to end: the start clamps to end - MinSeconds.
         StudioRanges.Nudge(item, StudioRangeEdge.Start, 1.98, durationSeconds: 60.0);
-        Assert.True(item.EndSeconds - item.StartSeconds >= StudioRangeItem.MinSeconds);
+        Assert.Equal(11.95, item.StartSeconds, precision: 3);
+        Assert.Equal(12.0, item.EndSeconds, precision: 3);
 
-        // Nudge end backwards
+        // Nudge end backwards past the start: the end clamps to start + MinSeconds.
         StudioRanges.Nudge(item, StudioRangeEdge.End, -5.0, durationSeconds: 60.0);
-        Assert.True(item.EndSeconds - item.StartSeconds >= StudioRangeItem.MinSeconds);
+        Assert.Equal(11.95, item.StartSeconds, precision: 3);
+        Assert.Equal(12.0, item.EndSeconds, precision: 3);
     }
 
     [Fact]
@@ -131,14 +133,22 @@ public sealed class KaraokeStudioTests : IDisposable
     [Fact]
     public void LyricLineSpans_ResizeAndPersistence_RoundTripsThroughMetadataStore()
     {
-        using var store = new TrackMetadataStore(Path.Combine(_tempDir, "track-metadata.json"));
+        string path = Path.Combine(_tempDir, "track-metadata.json");
         string key = "Artist/TestTrack";
 
         var timing = LyricLineSpans.Resize(timeMs: 15000, endMs: 22000);
         var list = LyricLineSpans.With(Array.Empty<LyricLineTiming>(), timing);
 
-        store.SetLyricLineTimings(key, list);
-        var restored = store.GetLyricLineTimings(key);
+        using (var store = new TrackMetadataStore(path))
+        {
+            store.SetLyricLineTimings(key, list);
+            store.Save(); // the store debounces; Save flushes before this instance dies
+        }
+
+        // A second store on the same file proves the value was serialised, not
+        // just held in the first instance's memory.
+        using var reopened = TrackMetadataStore.Open(path);
+        var restored = reopened.GetLyricLineTimings(key);
 
         Assert.Single(restored);
         Assert.Equal(15000, restored[0].TimeMs);
@@ -161,5 +171,71 @@ public sealed class KaraokeStudioTests : IDisposable
         Assert.Contains(AudioVariant.Original, variants);
         Assert.Contains(AudioVariant.Gated, variants);
         Assert.Equal(gated, KaraokeNaming.GatedPathFor(source));
+    }
+
+    [Fact]
+    public void StudioRanges_RejectsNewerSettingsJsonVersion()
+    {
+        const string json = "{\"Version\":99,\"Ranges\":[{\"Start\":1.0,\"End\":2.0,\"Enabled\":true}]}";
+
+        Assert.Throws<NotSupportedException>(() => StudioRanges.FromSettingsJson(json));
+    }
+
+    [Fact]
+    public void Studio_ListsDiscoveredStemsWhenManifestEmpty_AndRefreshesOnWrite()
+    {
+        string dir = Path.Combine(_tempDir, "Library");
+        Directory.CreateDirectory(dir);
+        string music = Path.Combine(dir, "Song.mp3");
+        string karaoke = Path.Combine(dir, "Song.karaoke.mp3");
+        string vocals = Path.Combine(dir, "Song.vocals.mp3");
+        File.WriteAllText(music, "");
+        File.WriteAllText(karaoke, "");
+        File.WriteAllText(vocals, "");
+
+        var db = new JockeyBoxDatabase(Path.Combine(_tempDir, "library.db"));
+        db.Initialize();
+        var repo = new KaraokeAssetRepository(db);
+        long trackId = new TrackRepository(db).Upsert(new TrackRecord
+        {
+            Path = music,
+            PathKey = music,
+            Title = "Song",
+            AddedUtc = DateTime.UtcNow,
+        });
+
+        var track = new TrackEntry
+        {
+            RelativeKey = "Song",
+            RelativePath = "Song.mp3",
+            MusicPath = music,
+        };
+        var settings = new AppSettings();
+        using var metadata = new TrackMetadataStore(Path.Combine(_tempDir, "meta.json"));
+        var lyrics = new LyricsService(settings);
+        using var vm = new KaraokeStudioViewModel(track, settings, metadata, lyrics, repo, trackId);
+
+        // Fresh launch: the manifest is empty, so filename discovery must fill the
+        // panel without waiting for the backfill.
+        vm.RefreshStemsForTest();
+        Assert.Contains(vm.Stems, s => s.Variant == AudioVariant.Karaoke);
+        Assert.Contains(vm.Stems, s => s.Variant == AudioVariant.Vocals);
+
+        // The backfill lands ~1 s later, through its own repository instance: the
+        // open window must notice without a reopen.
+        string gated = Path.Combine(dir, "Song.gated.mp3");
+        File.WriteAllText(gated, "");
+        repo.Set(new KaraokeAsset
+        {
+            TrackId = trackId,
+            Variant = AudioVariant.Gated,
+            Path = gated,
+            AddedUtc = DateTime.UtcNow,
+            Model = "studio-gate/v1",
+            Status = "ready",
+            DurationMs = 1000,
+        });
+
+        Assert.Contains(vm.Stems, s => s.Variant == AudioVariant.Gated && s.Status == "ready");
     }
 }

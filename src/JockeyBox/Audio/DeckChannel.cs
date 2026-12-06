@@ -57,6 +57,7 @@ public sealed class DeckChannel : IDisposable
     private Task _ready = Task.CompletedTask;
 
     private int _loadGeneration;
+    private Task _loadTask = Task.CompletedTask;
     private (string? Primary, string? Karaoke, string? Vocals)? _pendingLoad;
     private (string? Primary, string? Karaoke, string? Vocals)? _lastLoad;
 
@@ -351,6 +352,7 @@ public sealed class DeckChannel : IDisposable
     {
         int generation = ++_loadGeneration;
         _fault = null;
+        _loadTask = Task.CompletedTask;
 
         lock (_playGate)
         {
@@ -387,8 +389,21 @@ public sealed class DeckChannel : IDisposable
 
         _lastLoad = (primaryPath, karaokePath, vocalsPath);
 
-        _ = LoadCoreAsync(deck, primaryPath, karaokePath, vocalsPath, generation);
+        _ = _loadTask = LoadCoreAsync(deck, primaryPath, karaokePath, vocalsPath, generation);
         RaiseStateChanged(); // Loading is visible immediately
+    }
+
+    /// <summary>
+    /// Load like <see cref="Load"/>, but complete when the deck has actually been
+    /// handed the new readers (the posted swap has been queued). Callers that
+    /// must install per-track state after the swap — the Studio's vocal gate —
+    /// await this so their next post is guaranteed to land after the swap instead
+    /// of racing the decode.
+    /// </summary>
+    public async Task LoadAsync(string? primaryPath, string? karaokePath, string? vocalsPath = null)
+    {
+        Load(primaryPath, karaokePath, vocalsPath);
+        await _loadTask.ConfigureAwait(true);
     }
 
     /// <summary>

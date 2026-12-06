@@ -3610,7 +3610,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (track is null) return;
         JockeyBox.Views.Studio.KaraokeStudioWindow.OpenFor(
-            track, _settings, _trackMeta, _lyricsService);
+            track, _settings, _trackMeta, _lyricsService, Application.Current?.MainWindow);
     }
 
     private void EnqueueKaraoke(TrackEntry? track, KaraokeStemMode mode)
