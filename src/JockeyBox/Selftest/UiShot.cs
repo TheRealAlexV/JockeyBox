@@ -306,6 +306,24 @@ internal static class UiShot
         }
         long firstFrameMs = firstFrameWatch.ElapsedMilliseconds;
 
+        // --uishot-seam waveform=160,lib.playlists=180: move a seam the way the end
+        // of a drag does, clamped and persisted. A first run proves the clamp and
+        // writes settings.json; a second run without the flag proves the position
+        // survived a restart by reading it back into the same probe line.
+        if (Harness.Flag(args, "--uishot-seam") is { } seamText && window is MainWindow seamWindow)
+        {
+            foreach (string pair in seamText.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] parts = pair.Split('=', 2);
+                if (parts.Length != 2 || !double.TryParse(parts[1].Trim(), NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out double px)) continue;
+                string seamName = parts[0].Trim();
+                bool moved = seamWindow.MoveSeam(seamName, px);
+                Console.Out.WriteLine($"uishot: seam {seamName} asked {px:0.#}, {(moved ? "applied" : "UNKNOWN SEAM")}");
+            }
+            UiPump.Pump(150);
+        }
+
         // Settle, do not sleep. The library body sits under a "Loading playlist…"
         // border while MainViewModel.IsPlaylistLoading is true, and a fixed pump
         // races that load: the capture then shows the overlay and reads as a stuck
@@ -1329,9 +1347,15 @@ internal static class UiShot
         // Row heights: the shell sizes its elastic row by hand, so a capture that
         // clips has to be able to say which row lost the pixels.
         if (window is MainWindow shellWindow)
+        {
             Console.Out.WriteLine(
                 $"uishot: rows waveform={shellWindow.WaveformRow.ActualHeight:0.#}" +
                 $" ({shellWindow.WaveformRow.Height.Value:0.#}{shellWindow.WaveformRow.Height.GridUnitType})" +
+                $" deck={shellWindow.DeckBlockRow.ActualHeight:0.#}" +
+                $" deckFloor={shellWindow.DeckBlockRow.MinHeight:0.#}" +
+                $" cards={shellWindow.DeckCardsRow.ActualHeight:0.#}" +
+                $" transport={shellWindow.TransportRow.ActualHeight:0.#}" +
+                $" crossfader={shellWindow.CrossfaderRow.ActualHeight:0.#}" +
                 $" mix={shellWindow.Mixer?.ActualHeight ?? 0:0.#}" +
                 $" body={shellWindow.Mixer?.DockBody.ActualHeight ?? 0:0.#}" +
                 $" viewport={shellWindow.ShellScroll.ViewportHeight:0.#}" +
@@ -1339,6 +1363,12 @@ internal static class UiShot
                 $" pane={shellWindow.PanelHost.ActualHeight:0.#}/{shellWindow.PanelHost.Height:0.#}" +
                 $" panew={shellWindow.PanelHost.ActualWidth:0.#}" +
                 $" body={shellWindow.ShellBody.ActualHeight:0.#}");
+            if (Descendants<LibraryPanel>(shellWindow).FirstOrDefault() is { } library)
+                Console.Out.WriteLine(
+                    $"uishot: seam playlists={library.PlaylistColumn.ActualWidth:0.#}" +
+                    $" ({library.PlaylistColumn.Width.Value:0.#}{library.PlaylistColumn.Width.GridUnitType})");
+            Console.Out.WriteLine($"uishot: seams {shellWindow.SeamSnapshot()}");
+        }
         Console.Out.WriteLine(
             $"uishot: settle {settleMs}ms of {waitMs}ms budget{quietNote}, first frame {firstFrameMs}ms, waited on {waitedOn}" +
             $"{(playlistName == null ? "" : $", playlist '{playlistName}'")}" +

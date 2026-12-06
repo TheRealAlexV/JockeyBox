@@ -68,6 +68,11 @@ public sealed class XamlBindingGuardTests
         ["DockPanelHost.xaml"] = null,
         ["PanelWindow.xaml"] = typeof(MainViewModel),
 
+        // The seams: each is a Thumb and a template. It binds nothing - its row or
+        // column and its seam name are handed to it in code - so a new binding in it
+        // must still be declared here before the walk will check it.
+        ["ShellSplitter.xaml"] = null,
+
         // Dialogs that bind nothing or bind with ElementName only: there is no
         // inherited context to check a path against, so the walk finds none. Listed
         // rather than omitted so a new binding in one of them cannot be added silently -

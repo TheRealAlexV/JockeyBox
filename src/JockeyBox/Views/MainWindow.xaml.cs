@@ -43,6 +43,26 @@ public partial class MainWindow : Window
         PanelHost.Bind(_vm.SettingsRef);
         PanelHost.PoppedOut += OnPanelPoppedOut;
 
+        // The centre column's seams. C1 (playlists against tracks) lives inside
+        // LibraryPanel and wires itself there, because that panel is also hosted in
+        // a popped-out window where this window is not in the tree. C4 is bound here.
+        // The transport and crossfader bands are content-sized, so their seams were
+        // removed: they could only pad a control row and take height from the
+        // waveform. No seam invents a position: with nothing stored the layout's own
+        // size stands, so a fresh install looks exactly as before.
+        _waveformSeam = _vm.SettingsRef.Seam("waveform");
+        WaveformSeam.BindRow(WaveformRow, WaveformRow.MinHeight, WaveformBandMax,
+                             "waveform", "Resize the waveform strip", _vm.SettingsRef);
+        // "As tall as the room allows" is the automatic position, not a pin: a drag
+        // to the top stores auto, so resizing taller keeps growing the band.
+        WaveformSeam.IsAuto = value => value >= RoomForWaveform() - 0.5;
+        WaveformSeam.Changed += (_, value) =>
+        {
+            _waveformSeam = value >= RoomForWaveform() - 0.5 ? 0 : value;
+            ApplyWaveformBand();
+        };
+        UpdateDeckBlockFloor();
+
         // Adopt the saved talk-over mic (device, gain, monitor) and start the
         // peak meter. The transport may not have an engine yet; this is a no-op
         // then and the settings dialog path re-applies it.
@@ -135,7 +155,48 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Give the waveform strip the height the shell can actually afford.
+    /// The waveform strip's ceiling, in pixels. The band is the shell's elastic
+    /// element: the deck cards, transport and crossfader are content-sized, so every
+    /// spare pixel a taller window gives back belongs here, where the peaks scale
+    /// with it, instead of inside a card as dead background. At 1400x900 the band is
+    /// 406 and each lane draws ~150 px of peaks; at 1600x1000 it is 506 (~190 px);
+    /// at a 1080p maxed window it is ~546. 640 is a guard for very tall windows, not
+    /// a working position: the deck cards would start taking a cushion again only
+    /// past ~1200 px of window height.
+    /// </summary>
+    private const double WaveformBandMax = 640;
+
+    /// <summary>
+    /// Ceiling on the drawn waveform itself, in pixels. It has to keep up with the
+    /// band cap or a taller band would sit half-empty: at 640 the band leaves each
+    /// canvas ~260 px, so 320 lets the shape fill the box. The shape, not the box,
+    /// is what the operator reads.
+    /// </summary>
+    private const double WaveformDrawMax = 320;
+
+    /// <summary>What the C4 seam row costs the centre column (12 px bar + 4 margin).</summary>
+    private const double SeamRow = 16;
+
+    /// <summary>The operator's C4 position, 0 while the strip follows the layout.</summary>
+    private double _waveformSeam;
+
+    private void OnShellLayoutChanged(object? sender, EventArgs e)
+    {
+        var shellRows = ShellGrid.RowDefinitions;
+        if (shellRows.Count < 2) return;
+        PanelHost.FitToWindow();
+        UpdateDeckBlockFloor();
+        ApplyWaveformBand();
+
+        double bodyHeight = Math.Max(0, ShellScroll.ViewportHeight
+                                        - shellRows[0].ActualHeight
+                                        - ShellScroll.Padding.Top - ShellScroll.Padding.Bottom);
+        PanelHost.SetBodyHeight(bodyHeight);
+    }
+
+    /// <summary>
+    /// Give the waveform strip the height the shell can afford: at most
+    /// <see cref="WaveformBandMax"/>, at least its own <see cref="WaveformRow"/> floor.
     ///
     /// <para><b>Why.</b> <c>ShellScroll</c> measures its content at infinite height,
     /// and under that constraint the star rows degrade to content-sized ones, so the
@@ -143,41 +204,103 @@ public partial class MainWindow : Window
     /// The waveform canvases draw from their own height, so that reads as a shrunken
     /// deck, not as a scroll.</para>
     ///
-    /// <para>It is derived from the viewport and the fixed rows only, never from the
-    /// row it sizes, so it cannot chase its own layout; it is written only when it
-    /// changes, so it settles after the first pass that has a viewport.</para>
+    /// <para><b>Why the band and not the cards.</b> The deck cards hold fixed
+    /// content, so giving them the leftover only stretches their background. The
+    /// band's content is the peaks, and they scale with the canvas, so the band is
+    /// the one element that can own spare height without looking empty. At a short
+    /// window the band still stops at its 84 px floor, which is what lets the root
+    /// scroller start instead of the waveforms eating the deck.</para>
+    ///
+    /// <para><b>Why the deck floor, not its actual height.</b> The deck block is the
+    /// star, so its actual height is whatever the waveform leaves. Deriving the
+    /// band from it would chase its own layout; its floor is the content it must
+    /// hold, which is the number the band is really subtracting.</para>
+    ///
+    /// <para>It is written only when it changes, so it settles after the first pass
+    /// that has a viewport.</para>
     /// </summary>
-    private void OnShellLayoutChanged(object? sender, EventArgs e)
+    private void ApplyWaveformBand()
     {
-        // Two levels matter: the shell's rows (header, body) and the centre column's
-        // (the deck block, then the waveforms). The deck block is Auto and is a height
-        // the waveform cannot have, so the band is the viewport minus both it and the
-        // header. The dock is a column of the body, so it costs width, not height.
-        var shellRows = ShellGrid.RowDefinitions;
-        var centreRows = CentreHost.RowDefinitions;
-        if (shellRows.Count < 2 || centreRows.Count < 2) return;
-        PanelHost.FitToWindow();
+        double room = RoomForWaveform();
+        if (room <= 0) return;
 
-        double band = ShellScroll.ViewportHeight
-                      - shellRows[0].ActualHeight
-                      - centreRows[0].ActualHeight
-                      - 2;
-        if (band <= 0) return;
-
-        // The floor is honoured rather than overridden: below it there is nothing
-        // left to give, so the shell scrolls, which is what the root ScrollViewer is
-        // for. The dock has its own height for the other reason a star element fails
-        // here: inside the root ScrollViewer a star column measures at the tree's
-        // full height and the shell would scroll by a thousand pixels with 5425
-        // tracks in it. The host ignores a height it already has.
-        var waveformRow = new GridLength(Math.Max(WaveformRow.MinHeight, band));
+        // A seam the operator dragged wins over the automatic fill, but never
+        // exceeds the room and never eats into what the deck block needs. A
+        // smaller stored band hands the difference to the deck cards, which is the
+        // only deliberate way to get a shorter waveform.
+        double wanted = _waveformSeam > 0 ? _waveformSeam : room;
+        double band = Math.Max(WaveformRow.MinHeight,
+                               Math.Min(Math.Min(room, wanted), WaveformBandMax));
+        var waveformRow = new GridLength(band);
         if (WaveformRow.Height == waveformRow) return;
         WaveformRow.Height = waveformRow;
+    }
 
-        double bodyHeight = Math.Max(0, ShellScroll.ViewportHeight
-                                        - shellRows[0].ActualHeight
-                                        - ShellScroll.Padding.Top - ShellScroll.Padding.Bottom);
-        PanelHost.SetBodyHeight(bodyHeight);
+    /// <summary>
+    /// The height the centre column can give the waveform after the header, the deck
+    /// block's measured floor and the C4 seam row: the band's automatic size, and the
+    /// value a seam position is compared against to mean "auto".
+    /// </summary>
+    private double RoomForWaveform()
+    {
+        if (ShellScroll.ViewportHeight <= 0) return 0;
+        return ShellScroll.ViewportHeight
+               - ShellGrid.RowDefinitions[0].ActualHeight
+               - DeckBlockRow.MinHeight
+               - SeamRow
+               - 2;
+    }
+
+    /// <summary>
+    /// Keep the deck block's floor equal to what its rows now need. The transport
+    /// and crossfader are content-sized and the cards have a floor, so the block's
+    /// floor is their sum plus the two 16 px gaps; it is also the number the
+    /// waveform band subtracts. Recomputed on layout, but writing only on a real
+    /// change, so it cannot loop.
+    /// </summary>
+    private void UpdateDeckBlockFloor()
+    {
+        double floor = DeckCardsRow.MinHeight
+                       + Math.Max(TransportRow.ActualHeight, TransportRow.MinHeight)
+                       + Math.Max(CrossfaderRow.ActualHeight, CrossfaderRow.MinHeight)
+                       + 2 * SeamRow;
+        if (Math.Abs(DeckBlockRow.MinHeight - floor) < 0.5) return;
+        DeckBlockRow.MinHeight = floor;
+    }
+
+    /// <summary>
+    /// Harness hook: move a seam exactly as the end of a drag would (clamp included)
+    /// and persist it. <c>--uishot-seam</c> uses it so a capture can prove the clamp,
+    /// and a second run can prove the position survived a restart.
+    /// </summary>
+    internal bool MoveSeam(string seam, double size)
+    {
+        switch (seam)
+        {
+            case "waveform": WaveformSeam.MoveTo(size); return true;
+            case "lib.playlists":
+                return FindLibrary(this)?.MoveSeam(seam, size) ?? false;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>The live seam positions as settings holds them, for the capture probe.</summary>
+    internal string SeamSnapshot()
+    {
+        var settings = _vm.SettingsRef;
+        return string.Join(" ", new[] { "lib.playlists", "waveform" }
+            .Select(key => $"{key}={settings.Seam(key):0.#}"));
+    }
+
+    /// <summary>The LIBRARY panel wherever it currently lives: docked, or in its own window.</summary>
+    private static LibraryPanel? FindLibrary(DependencyObject root)
+    {
+        if (root is LibraryPanel panel) return panel;
+        int children = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < children; i++)
+            if (FindLibrary(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
+        return null;
     }
 
     /// <summary>
@@ -400,7 +523,11 @@ public partial class MainWindow : Window
     private void DrawDeckWaveform(Canvas canvas)
     {
         var w = canvas.ActualWidth;
-        var h = canvas.ActualHeight;
+        // Defensive ceiling on the drawn shape as well as on the row: the strip is
+        // capped at 210 px, but a canvas handed more than this (a future layout, a
+        // host that stretches it) would draw peaks taller than any deck display
+        // needs, and the shape - not the box - is what the operator reads.
+        var h = Math.Min(canvas.ActualHeight, WaveformDrawMax);
         if (w <= 0 || h <= 0) return;
 
         canvas.Children.Clear();
