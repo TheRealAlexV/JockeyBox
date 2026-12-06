@@ -19,6 +19,7 @@ namespace JockeyBox.Views;
 public partial class LibraryPanel : UserControl
 {
     private bool _expanded;
+    private bool _seamBound;
 
     public LibraryPanel()
     {
@@ -29,6 +30,18 @@ public partial class LibraryPanel : UserControl
         {
             if (e.NewValue is BrowserNode node && DataContext is MainViewModel vm)
                 vm.SelectedTreeNode = node;
+        };
+
+        // The playlist rail's seam. Bound on Loaded rather than here because the dock
+        // and a popped-out window both set the DataContext after construction, and the
+        // settings object comes from the view model. Bound once: reopening the panel
+        // must not reset a position the operator dragged.
+        Loaded += (_, _) =>
+        {
+            if (_seamBound || DataContext is not MainViewModel vm) return;
+            _seamBound = true;
+            PlaylistSeam.BindColumn(PlaylistColumn, 120, 320, "lib.playlists",
+                                    "Resize the playlist rail", vm.SettingsRef, otherMin: 350);
         };
     }
 
@@ -64,6 +77,18 @@ public partial class LibraryPanel : UserControl
     {
         var item = FindAncestor<TreeViewItem>(e.OriginalSource as DependencyObject);
         if (item != null) item.IsSelected = true;
+    }
+
+    /// <summary>
+    /// Harness hook: move the playlist seam as the end of a drag would. Reached from
+    /// <c>MainWindow.MoveSeam</c> so <c>--uishot-seam lib.playlists=200</c> exercises
+    /// the same clamp and persistence as the pointer.
+    /// </summary>
+    internal bool MoveSeam(string seam, double size)
+    {
+        if (seam != "lib.playlists" || !_seamBound) return false;
+        PlaylistSeam.MoveTo(size);
+        return true;
     }
 
     private static T? FindAncestor<T>(DependencyObject? node) where T : DependencyObject

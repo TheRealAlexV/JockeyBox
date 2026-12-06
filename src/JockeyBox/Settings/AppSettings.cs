@@ -549,6 +549,28 @@ public class AppSettings
     public Dictionary<string, PanelLayoutEntry> PanelLayout { get; set; } = new();
 
     /// <summary>
+    /// Splitter positions in the centre column and the library pane, keyed by seam
+    /// name ("lib.playlists", "deck.transport", "deck.crossfader", "waveform").
+    /// A pixel size of 0 means "never dragged", which each seam answers with its
+    /// own default.
+    /// </summary>
+    public Dictionary<string, double> ShellSeams { get; set; } = new();
+
+    /// <summary>The remembered pixel size of a seam, or 0 when never dragged.</summary>
+    public double Seam(string seam)
+    {
+        ShellSeams ??= new();
+        return ShellSeams.TryGetValue(seam, out double value) ? value : 0;
+    }
+
+    /// <summary>Remember a seam's pixel size. Callers save afterwards.</summary>
+    public void SetSeam(string seam, double value)
+    {
+        ShellSeams ??= new();
+        ShellSeams[seam] = value;
+    }
+
+    /// <summary>
     /// The entry for a panel, created on first use. Never null: callers write through
     /// it (width, window rectangle, always-on-top) rather than replacing it.
     /// </summary>

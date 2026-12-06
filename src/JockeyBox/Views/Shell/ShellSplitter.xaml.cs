@@ -1,0 +1,207 @@
+using System;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using JockeyBox.Settings;
+
+namespace JockeyBox.Views.Shell;
+
+/// <summary>
+/// One draggable seam in the shell: a Thumb that resizes a single row or column,
+/// clamps it to a floor and a ceiling, remembers the position in
+/// <see cref="AppSettings.ShellSeams"/>, and can be moved from the keyboard.
+///
+/// <para><b>Why one control.</b> The four seams differ only in what they resize and
+/// how far they may go; the drag arithmetic, the clamp, the persistence and the
+/// keyboard path are the same, so they live here rather than four times over. The
+/// dock's width splitter stays separate: it trades its host's whole width, which
+/// has its own ceiling rule derived from the centre floor.</para>
+///
+/// <para><b>What it will not do.</b> It never invents a default position: a seam
+/// with nothing stored keeps whatever the layout gives it (Auto content or a star
+/// share), so a fresh install looks exactly like the layout before the splitters.</para>
+/// </summary>
+public partial class ShellSplitter : UserControl
+{
+    /// <summary>The drag zone's thickness, and the gap the seam costs when it moves.</summary>
+    public const double BarThickness = 12;
+
+    private const double Step = 8;
+    private const double FineStep = 1;
+
+    private RowDefinition? _row;
+    private ColumnDefinition? _column;
+    private double _min;
+    private double _max;
+    private string _seam = "";
+    private AppSettings? _settings;
+    private double _applied;
+    private double _otherMin;
+
+    public ShellSplitter()
+    {
+        InitializeComponent();
+    }
+
+    /// <summary>Raised after a drag or key move, with the seam's new pixel size.</summary>
+    public event EventHandler<double>? Changed;
+
+    /// <summary>The seam's current pixel size (0 when the row has not been laid out yet).</summary>
+    public double Value => _row?.ActualHeight ?? _column?.ActualWidth ?? 0;
+
+    /// <summary>The floor the seam may be dragged to.</summary>
+    public double Minimum => _min;
+
+    /// <summary>The ceiling the seam may be dragged to.</summary>
+    public double Maximum => _max;
+
+    /// <summary>
+    /// Resize a row. The bar lies horizontally between the rows either side of it.
+    /// </summary>
+    public void BindRow(RowDefinition row, double min, double max, string seam,
+                        string name, AppSettings? settings)
+    {
+        _row = row;
+        _column = null;
+        Common(min, max, seam, name, settings);
+        row.MinHeight = min;
+        double saved = settings?.Seam(seam) ?? 0;
+        if (saved > 0) row.Height = new GridLength(Math.Clamp(saved, min, max));
+    }
+
+    /// <summary>
+    /// Resize a column. The bar stands vertically between the columns either side.
+    /// </summary>
+    /// <param name="otherMin">
+    /// What the column on the far side needs, when it has a fixed minimum of its own
+    /// (the track table's six columns). The ceiling is then the host's width minus
+    /// that, so a drag can never squeeze the neighbour into clipping.
+    /// </param>
+    public void BindColumn(ColumnDefinition column, double min, double max, string seam,
+                           string name, AppSettings? settings, double otherMin = 0)
+    {
+        _column = column;
+        _row = null;
+        _otherMin = otherMin;
+        Common(min, max, seam, name, settings);
+        column.MinWidth = min;
+        double saved = settings?.Seam(seam) ?? 0;
+        if (saved > 0) column.Width = new GridLength(Math.Clamp(saved, min, max));
+    }
+
+    /// <summary>
+    /// The ceiling in force right now: the configured one, lowered to leave the
+    /// neighbouring column its own minimum when the host is narrower than the seam
+    /// was designed for.
+    /// </summary>
+    private double EffectiveMax()
+    {
+        if (_column is not null && _otherMin > 0
+            && Parent is FrameworkElement host && host.ActualWidth > 0)
+        {
+            return Math.Max(_min, Math.Min(_max, host.ActualWidth - _otherMin - BarThickness));
+        }
+        return _max;
+    }
+
+    private void Common(double min, double max, string seam, string name, AppSettings? settings)
+    {
+        _min = Math.Max(1, min);
+        _max = Math.Max(_min, max);
+        _seam = seam;
+        _settings = settings;
+
+        AutomationProperties.SetName(Handle, name);
+
+        if (_column is not null)
+        {
+            Width = BarThickness;
+            HorizontalAlignment = HorizontalAlignment.Left;
+            VerticalAlignment = VerticalAlignment.Stretch;
+            Height = double.NaN;
+            Handle.Cursor = Cursors.SizeWE;
+            Handle.Template = (ControlTemplate)FindResource("VerticalBar");
+        }
+        else
+        {
+            Height = BarThickness;
+            VerticalAlignment = VerticalAlignment.Top;
+            HorizontalAlignment = HorizontalAlignment.Stretch;
+            Width = double.NaN;
+            Handle.Cursor = Cursors.SizeNS;
+            Handle.Template = (ControlTemplate)FindResource("HorizontalBar");
+        }
+    }
+
+    private void Apply(double size)
+    {
+        double clamped = Math.Clamp(size, _min, EffectiveMax());
+        _applied = clamped;
+        if (_row is not null) _row.Height = new GridLength(clamped);
+        else if (_column is not null) _column.Width = new GridLength(clamped);
+        Changed?.Invoke(this, clamped);
+    }
+
+    private void OnDragDelta(object sender, DragDeltaEventArgs e)
+    {
+        // A vertical bar moves with the horizontal delta; the row bar with the
+        // vertical one. Starting from Actual, not from the stored definition, so a
+        // row that has never been dragged picks up where the layout put it.
+        double delta = _column is not null ? e.HorizontalChange : e.VerticalChange;
+        double current = _column is not null ? _column.ActualWidth : _row?.ActualHeight ?? 0;
+        if (current <= 0) return;
+        Apply(current + delta);
+        e.Handled = true;
+    }
+
+    private void OnDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        Persist();
+        e.Handled = true;
+    }
+
+    private void OnKeyDown(object sender, KeyEventArgs e)
+    {
+        double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? FineStep : Step;
+        double current = _column is not null ? _column.ActualWidth : _row?.ActualHeight ?? 0;
+        if (current <= 0) return;
+
+        double? target = e.Key switch
+        {
+            Key.Up or Key.Left => current - step,
+            Key.Down or Key.Right => current + step,
+            Key.Home => _min,
+            Key.End => EffectiveMax(),
+            _ => null,
+        };
+        if (target is not { } size) return;
+
+        Apply(size);
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Move the seam to a pixel size and persist it, without a pointer. The harness
+    /// uses it (<c>--uishot-seam</c>) and it is the same path a completed drag takes.
+    /// </summary>
+    internal void MoveTo(double size)
+    {
+        Apply(size);
+        Persist();
+    }
+
+    private void Persist()
+    {
+        if (_settings is null || _seam.Length == 0) return;
+        // The value just applied, not ActualHeight: a completed drag or a harness
+        // move has not been laid out yet, so ActualHeight is still the old size and
+        // settings.json would never hold what the operator sees.
+        double value = _applied > 0 ? _applied : Value;
+        if (value <= 0) return;
+        if (Math.Abs(_settings.Seam(_seam) - value) < 0.5) return;
+        _settings.SetSeam(_seam, value);
+        _settings.Save();
+    }
+}
