@@ -485,6 +485,13 @@ public sealed class DeckSource : ISampleProvider, IDisposable
     }
 
     /// <summary>
+    /// The gate's gain at a media position, as the deck currently holds it. Read
+    /// only (diagnostics/tests): the installed gate lives on the render thread.
+    /// </summary>
+    internal float VocalGateGainAt(double seconds) =>
+        System.Threading.Volatile.Read(ref _vocalGate).GainAt(seconds);
+
+    /// <summary>
     /// Loop the media region [<paramref name="startSec"/>, <paramref name="endSec"/>).
     /// When enabled and the playhead passes the end, the next block starts at the
     /// start again and the deck does not report end of track at the wrap.
@@ -1070,6 +1077,13 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             return count;
         }
     }
+
+    /// <summary>
+    /// Run any queued render-thread commands now. Shutdown only: the render thread
+    /// is stopped by then, so a posted <see cref="Unload"/> would otherwise never
+    /// run and its readers (and file handles) would live until GC.
+    /// </summary>
+    internal void DrainCommands() => Commands.Drain();
 
     public void Dispose() => Unload();
 }

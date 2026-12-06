@@ -1490,10 +1490,20 @@ public sealed class AudioEngine : IDisposable
     public void Dispose()
     {
         Stop();
+        // The render thread is joined, so nothing drains the deck command queues
+        // any more. Run what is already queued, then let each deck's own Unload
+        // post and drain too: that is where the readers and their file handles
+        // are actually released. Without this the MediaFoundationReader and its
+        // handle survive until GC (once per Studio track change and three times
+        // per render).
+        DeckA.DrainCommands();
+        DeckB.DrainCommands();
         foreach (var bus in _buses) bus.Dispose();
         Soundboard.Dispose();
         DeckA.Dispose();
         DeckB.Dispose();
+        DeckA.DrainCommands();
+        DeckB.DrainCommands();
     }
 
     // ------------------------------------------------------------ test seam
