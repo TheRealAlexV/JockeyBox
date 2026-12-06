@@ -132,28 +132,76 @@ public sealed class DeckTransportPrimitivesTests
     }
 
     [Fact]
+    public void Gate_ranges_three_ms_apart_are_merged_so_the_weight_never_steps()
+    {
+        // Two ranges with 3 ms between them used to keep separate ramps whose
+        // windows overlap: GainAt returned range A's tail, then continued into
+        // range B's down-ramp and the gain stepped ~0.4 in one sample.
+        var gate = VocalGate.Normalise(new[] { (1.000, 1.010), (1.013, 1.020) });
+
+        const double from = 0.995, to = 1.025, dt = 1.0 / Rate;
+        float previous = gate.GainAt(from);
+        float maxStep = 0f;
+        for (double t = from + dt; t <= to; t += dt)
+        {
+            float value = gate.GainAt(t);
+            float step = Math.Abs(value - previous);
+            if (step > maxStep) maxStep = step;
+            Assert.True(step <= 0.005f,
+                $"gate stepped by {step:0.000} at {t:0.0000}s (previous {previous:0.000}, now {value:0.000})");
+            previous = value;
+        }
+
+        Assert.True(maxStep <= 0.005f, $"gate stepped by {maxStep:0.000} between samples");
+    }
+
+    [Fact]
     public async Task Loop_wraps_at_the_end_and_does_not_report_track_end()
     {
         using var deck = await VocalsDeckAsync(0.25f, seconds: 2.0);
         int ended = 0;
         deck.Ended += _ => ended++;
-        deck.SetLoop(0.5, 1.0);
+        deck.SetLoop(0.5, 1.004); // deliberately not on a 480-frame block edge
 
         var output = new float[Frames * 2];
         double previous = 0;
+        double maxNow = 0;
         bool wrapped = false;
         for (int block = 0; block < 200; block++) // 2 s of output
         {
             deck.Read(output, 0, output.Length);
             double now = deck.Position.SourceSeconds;
+            if (now > maxNow) maxNow = now;
             if (now < previous - 0.05) wrapped = true;
             previous = now;
         }
 
         Assert.True(wrapped, "the playhead never wrapped back to the loop start");
-        Assert.True(deck.Position.SourceSeconds < 1.0 + 0.05,
-            $"playhead ran past the loop end: {deck.Position.SourceSeconds:0.000}s");
+        // The old block-granular wrap played up to a whole 480-frame block past
+        // the loop end (10 ms) and only then sought; the seam must land at the
+        // boundary, within rounding.
+        Assert.True(maxNow <= 1.004 + 2.0 / Rate,
+            $"loop overshot by {(maxNow - 1.004) * Rate:0.0} frames ({maxNow:0.000000}s)");
         Assert.Equal(0, ended);
+    }
+
+    [Fact]
+    public async Task SetLoop_refuses_a_start_within_five_ms_of_the_end()
+    {
+        using var deck = await VocalsDeckAsync(0.25f, seconds: 2.0);
+        int ended = 0;
+        deck.Ended += _ => ended++;
+        deck.SetLoop(1.998, 2.0);
+
+        var output = new float[Frames * 2];
+        for (int block = 0; block < 300; block++) // 3 s of output, past the file
+            deck.Read(output, 0, output.Length);
+
+        // SeekInternal clamps to duration - 1 ms, so an enabled loop this close
+        // to the end could never reach its start: it wrapped once per block and
+        // Ended never fired. The loop is refused, so the track ends normally.
+        Assert.Equal(1, ended);
+        Assert.Equal(DeckSource.DeckState.Ended, deck.State);
     }
 
     [Fact]
@@ -177,6 +225,36 @@ public sealed class DeckTransportPrimitivesTests
 
         Assert.True(wrapped, "the deck never wrapped at the track end");
         Assert.Equal(0, ended);
+    }
+
+    [Fact]
+    public async Task Load_clears_the_previous_tracks_gate_and_loop()
+    {
+        using var deck = await VocalsDeckAsync(0.25f, seconds: 2.0);
+        deck.SetVocalGate(new[] { (0.1, 1.9) });
+        deck.SetLoop(0.5, 1.0);
+
+        // Both are live on the first track: the gate silences the vocals at
+        // 0.3 s, and the loop would keep 0.5..1.0 wrapping forever.
+        float[] probe = Render(deck, 0.4, out _);
+        Assert.Equal(0f, probe[(int)(0.3 * Rate) * 2]);
+
+        int ended = 0;
+        deck.Ended += _ => ended++;
+
+        string primary = TestAudio.WriteConstantWav(0.25f, 2.0, Rate);
+        string vocals = TestAudio.WriteConstantWav(0.25f, 2.0, Rate);
+        await deck.LoadAsync(primary, karaokePath: null, vocalsPath: vocals);
+
+        float[] output = Render(deck, 0.3, out _);
+        for (int i = (int)(0.05 * Rate); i < output.Length / 2; i++)
+            Assert.Equal(0.25f, output[i * 2]); // gate starts open on the new track
+
+        // 2.8 s total on a 2 s file: without the old loop the deck ends once;
+        // with the old loop still enabled it wraps at 1.0 forever and never ends.
+        Render(deck, 2.5, out _);
+        Assert.Equal(1, ended);
+        Assert.Equal(DeckSource.DeckState.Ended, deck.State);
     }
 
     [Fact]
