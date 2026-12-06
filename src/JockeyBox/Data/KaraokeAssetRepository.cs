@@ -61,6 +61,17 @@ public sealed class KaraokeAssetRepository
 
     private readonly JockeyBoxDatabase _db;
 
+    // Track.Variants binds KindsForPath several times per visible library row,
+    // on the UI thread. A cache miss is a pooled connection, seven PRAGMAs and
+    // a JOIN; this keeps a row's repeated evaluation to an in-memory lookup.
+    // Keyed by the same path_key the query uses. Concurrent because the v8
+    // backfill registers ManifestLookup from a worker thread while the UI reads.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<AudioVariant>> _kinds =
+        new(StringComparer.Ordinal);
+
+    /// <summary>Test seam: how many times KindsForPath reached the database.</summary>
+    internal int KindsReads { get; private set; }
+
     public KaraokeAssetRepository(JockeyBoxDatabase db) => _db = db;
 
     /// <summary>Every stem of one track, ordered by kind.</summary>
@@ -105,24 +116,37 @@ public sealed class KaraokeAssetRepository
     {
         if (string.IsNullOrWhiteSpace(musicPath)) return Array.Empty<AudioVariant>();
 
-        return _db.Read(conn =>
+        string key = LibraryKeys.PathKey(musicPath);
+        if (_kinds.TryGetValue(key, out var cached)) return cached;
+
+        var kinds = _db.Read(conn =>
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText =
                 "SELECT a.kind FROM karaoke_assets a " +
                 "JOIN tracks t ON t.id = a.track_id " +
                 "WHERE t.path_key = @key ORDER BY a.kind;";
-            cmd.Parameters.AddWithValue("@key", LibraryKeys.PathKey(musicPath));
+            cmd.Parameters.AddWithValue("@key", key);
 
-            var kinds = new List<AudioVariant>(4);
+            var found = new List<AudioVariant>(4);
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
                 if (KaraokeNaming.VariantOfKind(reader.GetString(0)) is { } variant)
-                    kinds.Add(variant);
+                    found.Add(variant);
             }
-            return kinds;
+            return found;
         });
+
+        KindsReads++;
+
+        // Freeze the empty case too: a missing manifest row is the common path
+        // in a library with no renders, and it must not hit SQL every time.
+        IReadOnlyList<AudioVariant> result = kinds.Count == 0
+            ? Array.Empty<AudioVariant>()
+            : kinds.AsReadOnly();
+        _kinds[key] = result;
+        return result;
     }
 
     /// <summary>
@@ -171,6 +195,11 @@ public sealed class KaraokeAssetRepository
             cmd.Parameters.AddWithValue("@duration", asset.DurationMs);
             cmd.ExecuteNonQuery();
         });
+
+        // The cache is keyed by the track's music path, not the stem path this
+        // row carries, so the cheapest correct invalidation is to drop it all.
+        // Writes are rare (a render or a backfill), reads are per UI row.
+        _kinds.Clear();
     }
 
     /// <summary>Remove one stem row. False when it was not there.</summary>
@@ -179,7 +208,7 @@ public sealed class KaraokeAssetRepository
         var kind = KaraokeNaming.KindOf(variant);
         if (kind.Length == 0) return false;
 
-        return _db.WithWriter(conn =>
+        bool removed = _db.WithWriter(conn =>
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "DELETE FROM karaoke_assets WHERE track_id = @track AND kind = @kind;";
@@ -187,6 +216,8 @@ public sealed class KaraokeAssetRepository
             cmd.Parameters.AddWithValue("@kind", kind);
             return cmd.ExecuteNonQuery() > 0;
         });
+        if (removed) _kinds.Clear();
+        return removed;
     }
 
     private static KaraokeAsset Map(SqliteDataReader reader)

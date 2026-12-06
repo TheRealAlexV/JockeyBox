@@ -208,6 +208,39 @@ public sealed class KaraokeAssetTests
     private static int CountRows(JockeyBoxDatabase db) => db.Read(conn =>
         Convert.ToInt32(JockeyBoxDatabase.Scalar(conn, "SELECT COUNT(*) FROM karaoke_assets;")));
 
+    [Fact]
+    public void KindsForPath_is_cached_and_a_write_invalidates_it()
+    {
+        using var fixture = new TestDatabase();
+        var directory = Path.GetDirectoryName(fixture.PathFor("song.mp3"))!;
+        Directory.CreateDirectory(directory);
+        var music = fixture.PathFor("song.mp3");
+        File.WriteAllBytes(music, Array.Empty<byte>());
+
+        long trackId = AddTrack(fixture.Database, music, "song");
+        var repo = new KaraokeAssetRepository(fixture.Database);
+
+        // Track.Variants binds this repeatedly per visible row (on the UI
+        // thread); the second evaluation must not reach SQL again.
+        Assert.Equal(0, repo.KindsReads);
+        Assert.Empty(repo.KindsForPath(music));
+        Assert.Equal(1, repo.KindsReads);
+        Assert.Empty(repo.KindsForPath(music));
+        Assert.Equal(1, repo.KindsReads);
+
+        // A write invalidates that path, so the next evaluation sees the row.
+        repo.Set(new KaraokeAsset
+        {
+            TrackId = trackId,
+            Variant = AudioVariant.Vocals,
+            Path = fixture.PathFor("song.vocals.mp3"),
+        });
+
+        var kinds = repo.KindsForPath(music);
+        Assert.Equal(2, repo.KindsReads);
+        Assert.Contains(AudioVariant.Vocals, kinds);
+    }
+
     private static long AddTrack(JockeyBoxDatabase db, string path, string title = "Song")
     {
         var key = LibraryKeys.PathKey(path);
