@@ -27,7 +27,7 @@ public partial class MainWindow : Window
     private bool _settingsOpen;
 
     // The console's own actions ("Clear finished", per-job Cancel, the clipboard
-    // buttons) moved with the console into Views/MixerPanel.xaml.cs: they act on
+    // buttons) live with the console in Views/ActivityPanel.xaml.cs: they act on
     // ActivityFeed.Shared, and a popped-out panel is a different window, so a
     // command that only existed here left them dead outside the dock.
 
@@ -744,6 +744,7 @@ public partial class MainWindow : Window
         RailSourcesToggle.IsChecked = PanelHost.Current == ShellPanelId.Sources;
         RailVirtualToggle.IsChecked = PanelHost.Current == ShellPanelId.Virtual;
         RailDevicesToggle.IsChecked = PanelHost.Current == ShellPanelId.Devices;
+        RailActivityToggle.IsChecked = PanelHost.Current == ShellPanelId.Activity;
     }
 
     /// <summary>The mixer panel, or null before the dock has built it. The capture
@@ -811,6 +812,15 @@ public partial class MainWindow : Window
     /// </summary>
     public void SelectDockPage(string page)
     {
+        // The console is a pane of its own now: "jobs" asks for it rather than for a
+        // fourth MIX page, so the Downloads button and the capture harness still land
+        // on the job list they name.
+        if (string.Equals(page, "jobs", StringComparison.OrdinalIgnoreCase))
+        {
+            SetPanelOpen(ShellPanelId.Activity, true);
+            return;
+        }
+
         SetPanelOpen(ShellPanelId.Mix, true);
         Mixer?.SelectPage(page);
     }
@@ -825,6 +835,7 @@ public partial class MainWindow : Window
             case "routing": SetPanelOpen(ShellPanelId.Routing, true); break;
             case "sources": SetPanelOpen(ShellPanelId.Sources, true); break;
             case "virtual": SetPanelOpen(ShellPanelId.Virtual, true); break;
+            case "activity": SetPanelOpen(ShellPanelId.Activity, true); break;
             default: SetPanelOpen(ShellPanelId.Devices, true); break;
         }
     }
@@ -842,5 +853,7 @@ public partial class MainWindow : Window
     private void OnVirtualToggleClick(object sender, RoutedEventArgs e) => SetPanelOpen(ShellPanelId.Virtual, RailVirtualToggle.IsChecked == true);
 
     private void OnDevicesToggleClick(object sender, RoutedEventArgs e) => SetPanelOpen(ShellPanelId.Devices, RailDevicesToggle.IsChecked == true);
+
+    private void OnActivityToggleClick(object sender, RoutedEventArgs e) => SetPanelOpen(ShellPanelId.Activity, RailActivityToggle.IsChecked == true);
 
 }

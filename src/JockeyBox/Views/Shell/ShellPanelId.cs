@@ -18,6 +18,7 @@ public enum ShellPanelId
     Sources,
     Virtual,
     Devices,
+    Activity,
 }
 
 /// <summary>Settings keys for the panel set.</summary>

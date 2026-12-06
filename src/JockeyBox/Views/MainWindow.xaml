@@ -828,9 +828,13 @@
                                       AutomationProperties.Name="Virtual device panel"
                                       ToolTip="Virtual devices: which buses are published to the ASIO ring"/>
                         <ToggleButton x:Name="RailDevicesToggle" Style="{StaticResource RailButton}"
-                                      Content="DEV" Margin="0" Click="OnDevicesToggleClick"
+                                      Content="DEV" Click="OnDevicesToggleClick"
                                       AutomationProperties.Name="Device pickers panel"
                                       ToolTip="Device pickers: monitor output and the physical endpoints"/>
+                        <ToggleButton x:Name="RailActivityToggle" Style="{StaticResource RailButton}"
+                                      Content="ACT" Margin="0" Click="OnActivityToggleClick"
+                                      AutomationProperties.Name="Activity queue panel"
+                                      ToolTip="Activity queue: jobs, downloads and the log"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
