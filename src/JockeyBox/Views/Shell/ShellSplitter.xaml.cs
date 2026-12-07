@@ -148,8 +148,12 @@ public partial class ShellSplitter : UserControl
         }
         else
         {
-            Height = BarThickness;
-            VerticalAlignment = VerticalAlignment.Top;
+            // Row seams fill their whole 16 px row: Height=NaN + Stretch, so the
+            // hit area is the gap and not a 12 px bar with a dead strip under it.
+            // The drawn grip stays 2 px inside the template. Column seams are
+            // unaffected: they keep their fixed 12 px bar beside the columns.
+            Height = double.NaN;
+            VerticalAlignment = VerticalAlignment.Stretch;
             HorizontalAlignment = HorizontalAlignment.Stretch;
             Width = double.NaN;
             Handle.Cursor = Cursors.SizeNS;

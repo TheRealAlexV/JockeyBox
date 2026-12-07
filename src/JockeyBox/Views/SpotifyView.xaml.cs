@@ -17,9 +17,12 @@ namespace JockeyBox.Views;
 /// </summary>
 public partial class SpotifyView : UserControl
 {
+    private bool _seamBound;
+
     public SpotifyView()
     {
         InitializeComponent();
+        Loaded += (_, _) => TryBindSeam();
     }
 
     private SpotifyViewModel? Vm => DataContext as SpotifyViewModel;
@@ -63,7 +66,28 @@ public partial class SpotifyView : UserControl
     /// </summary>
     private TrackMenuCapabilities? _caps;
 
-    private void OnViewDataContextChanged(object sender, DependencyPropertyChangedEventArgs e) => BuildSharedUi();
+    private void OnViewDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        TryBindSeam();
+        BuildSharedUi();
+    }
+
+    /// <summary>
+    /// Bind the playlist seam once the view has a view model. Called from Loaded and
+    /// from every DataContext change: the tab is hosted by the library panel, so the
+    /// context may arrive after construction. Bound once, so switching tabs cannot
+    /// reset a width the operator dragged.
+    /// </summary>
+    private void TryBindSeam()
+    {
+        if (_seamBound || DataContext is not SpotifyViewModel vm) return;
+        _seamBound = true;
+        // 150 keeps the rail usable. 420 is only the requested ceiling: the host derives
+        // the real one from its width minus the table's 346 px floor, so widening
+        // the rail can never crush the track list.
+        PlaylistSeam.BindColumn(PlaylistColumn, 150, 420, "spotify.playlists",
+                                "Resize the playlist rail", vm.SettingsRef, otherMin: 346);
+    }
 
     private void BuildSharedUi()
     {

@@ -137,6 +137,13 @@ public partial class SpotifyViewModel : ObservableObject
     /// <summary>Preview transport strip under the track table (position/seek/play-pause).</summary>
     public PreviewBarViewModel Preview { get; }
 
+    /// <summary>
+    /// The settings object the shell seams persist their positions into. The app builds
+    /// this view model with the same instance <c>MainViewModel.SettingsRef</c> exposes,
+    /// so the Spotify rail remembers its width exactly like the dock seams do.
+    /// </summary>
+    public AppSettings SettingsRef => _settings;
+
     public ObservableCollection<SpotifyPlaylistInfo> Playlists { get; } = new();
     public BulkObservableCollection<SourceTrack> Tracks { get; } = new();
     public ICollectionView TracksView { get; }

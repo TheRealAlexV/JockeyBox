@@ -34,15 +34,24 @@ public partial class LibraryPanel : UserControl
 
         // The playlist rail's seam. Bound on Loaded rather than here because the dock
         // and a popped-out window both set the DataContext after construction, and the
-        // settings object comes from the view model. Bound once: reopening the panel
-        // must not reset a position the operator dragged.
-        Loaded += (_, _) =>
-        {
-            if (_seamBound || DataContext is not MainViewModel vm) return;
-            _seamBound = true;
-            PlaylistSeam.BindColumn(PlaylistColumn, 120, 320, "lib.playlists",
-                                    "Resize the playlist rail", vm.SettingsRef, otherMin: 350);
-        };
+        // settings object comes from the view model. Try at Loaded and again on every
+        // DataContext change, so a host that sets the context late still binds; bound
+        // once, so reopening the panel cannot reset a position the operator dragged.
+        Loaded += (_, _) => TryBindSeam();
+        DataContextChanged += (_, _) => TryBindSeam();
+    }
+
+    private void TryBindSeam()
+    {
+        if (_seamBound || DataContext is not MainViewModel vm) return;
+        _seamBound = true;
+        // 260 px is as far as the rail goes, not the 320 it used to ask for: the pane
+        // ceiling is 660 at the default window (DockPanelHost.CentreFloor), the table
+        // keeps its 350 px minimum and the seam costs 12, so the rail tops out near
+        // 280 - a 320 request was unreachable and the drag stopped at the table floor.
+        // 260 is readable and reachable once the dock is widened.
+        PlaylistSeam.BindColumn(PlaylistColumn, 120, 260, "lib.playlists",
+                                "Resize the playlist rail", vm.SettingsRef, otherMin: 350);
     }
 
     /// <summary>Expand/collapse top-level folder nodes only (one level) to avoid TreeView container explosion.</summary>

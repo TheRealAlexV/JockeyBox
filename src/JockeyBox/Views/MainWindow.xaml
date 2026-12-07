@@ -72,13 +72,19 @@
              A deck is a self-contained player: its own playhead, seek, volume,
              output device and waveform, plus the karaoke sub-stem bar when the
              loaded track has a karaoke partner. -->
-        <!-- The one pad geometry, shared by a deck's cue bank and the karaoke pair's
-             bank in the transport row. It lives at window scope because the pair bank
-             is not inside the deck card: both banks must draw the same pad, and two
-             copies of a 60-line template is how the two would drift apart.
-             Nine pads, one row: each takes an equal share of what CLEAR leaves. The
-             floor keeps a pad tappable and only engages on a window narrower than the
-             card is ever laid out; at 1040 a share is ~37 px. -->
+        <!-- Deck-bank pad geometry. CuePad itself stays shared: the transport row's
+             karaoke pair bank uses the same style with its own local size, so the
+             deck-only size lives here rather than in Dark.xaml.
+             40 x 24 at a 44 x 26 slot: five slots (220 px) leaves CLEAR at the right
+             edge, and 24 px of height keeps the 9 px slot text readable. -->
+        <Style x:Key="DeckCuePad" TargetType="Button" BasedOn="{StaticResource CuePad}">
+            <Setter Property="Width" Value="40"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0"/>
+        </Style>
 
         <DataTemplate x:Key="DeckCardTemplate" DataType="{x:Type vm:DeckViewModel}">
             <!-- Bottom padding matched to the top: 20 px of it hung below the cue
@@ -482,11 +488,12 @@
                          bordered strip, so the nine read as a bank and not as
                          loose buttons. Occupied and empty differ by shape and
                          text (solid outline + position vs dashed outline + dash),
-                         never by tint alone. 44 px tall (a gig is a touch target)
-                         and a share of the row's width: a fixed 44 px pad wrapped
-                         the ninth pad onto a second row on a 1040 card while a
-                         third of the row sat empty, and the two decks then showed
-                         two different banks of the same nine cues. -->
+                         never by tint alone. 40 x 24 pads (DeckCuePad) at five per
+                         row: two rows of five and four, 220 px wide, left-aligned as
+                         a group so CLEAR keeps the right edge. Slots are 44 x 25 and
+                         the strip pads 2, so the 50 px of rows sits inside a 54 px
+                         frame with no clipping; the card's star row absorbs the
+                         growth. -->
                     <Grid Grid.Row="8" Grid.ColumnSpan="3" Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="50"/>
@@ -504,15 +511,16 @@
                         </Grid>
 
                         <Border Grid.Column="2" BorderBrush="{StaticResource BorderBrush}"
-                                BorderThickness="1" CornerRadius="3" Padding="3">
+                                BorderThickness="1" CornerRadius="3" Padding="2">
                             <DockPanel>
                                 <!-- Clear mode says so on the control itself: CLEAR
                                      arms it, the label becomes DONE, and the border
                                      and weight change with it, so the armed state
-                                     never rests on colour alone. -->
+                                     never rests on colour alone. Centred on the
+                                     two-row bank (50 px), not on its first row. -->
                                 <Button DockPanel.Dock="Right" MinWidth="54" Height="22"
                                         Margin="4,0,0,0" Padding="7,0" FontSize="10" FontWeight="Bold"
-                                        VerticalAlignment="Top"
+                                        VerticalAlignment="Center"
                                         Command="{Binding Cues.ToggleClearModeCommand}"
                                         Content="{Binding Cues.ClearModeText}"
                                         ToolTip="Clear mode: while on, pressing a pad removes its cue">
@@ -528,15 +536,28 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <ItemsControl ItemsSource="{Binding Cues.Pads}" VerticalAlignment="Center">
+                                <ItemsControl ItemsSource="{Binding Cues.Pads}"
+                                              Width="220" HorizontalAlignment="Left"
+                                              VerticalAlignment="Center">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
-                                            <UniformGrid Rows="1"/>
+                                            <!-- Five per row: 5 x 44 = 220. Nine pads
+                                                 make 5 + 4, so there is no empty
+                                                 tenth cell. The 25 px slot with a
+                                                 24 px pad leaves 0.5 px above and
+                                                 below each row, so both rows render
+                                                 the same height. -->
+                                            <WrapPanel Orientation="Horizontal"
+                                                       ItemWidth="44" ItemHeight="25"/>
                                         </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Button Style="{StaticResource CuePad}"
+                                            <!-- Margin is local: CuePad's quick-cue
+                                                 trigger sets a left margin that would
+                                                 overrun the fixed slot. -->
+                                            <Button Style="{StaticResource DeckCuePad}"
+                                                    Margin="0"
                                                     CommandParameter="{Binding}"
                                                     Command="{Binding DataContext.Cues.PressCommand,
                                                               RelativeSource={RelativeSource AncestorType=ItemsControl}}"
@@ -871,8 +892,8 @@
                      the window is too short. -->
                 <Grid.RowDefinitions>
                     <RowDefinition x:Name="DeckBlockRow" Height="*" MinHeight="418"/>    <!-- decks, transport, crossfader -->
-                    <RowDefinition Height="Auto"/>                                      <!-- C4 splitter -->
-                    <RowDefinition x:Name="WaveformRow" Height="Auto" MinHeight="84"/>  <!-- waveforms -->
+                    <RowDefinition Height="16"/>                                        <!-- C4 splitter -->
+                    <RowDefinition x:Name="WaveformRow" Height="Auto" MinHeight="52"/>  <!-- waveforms -->
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>                  <!-- the centre column -->
@@ -883,21 +904,24 @@
              full-width strip directly below them (A over B), so the peaks read at
              the full width of the window and the two decks line up beat for beat.
              The cards sit at their measured content height; the transport and
-             crossfader are content-sized too, so their 16 px rows are breathing room,
-             not seams. The capped waveform is the only element that takes spare
-             height, and C4 is the one seam inside the block. -->
+             crossfader stay content-sized until their seam is dragged. The waveform
+             is the only element that takes spare height by default, and C2, C3 and
+             C4 are all real seams. -->
         <Grid Grid.Row="0">
-            <!-- The two 16 px rows used to hold C2 (cards/transport) and C3
-                 (transport/crossfader). Both bands are content-sized: growing one
-                 could only pad a control row with empty pixels and shrink the
-                 waveform, so the seams were removed and the rows kept as gaps. -->
+            <!-- C2 (deck cards / transport) and C3 (transport / crossfader) are real
+                 seams: the target row is content-sized until a drag gives it a pixel
+                 height, so a fresh install looks as before and a drag grows the band
+                 below the bar. Both bars fill their whole 16 px row. -->
             <Grid.RowDefinitions>
                 <RowDefinition x:Name="DeckCardsRow" Height="*" MinHeight="276"/>   <!-- deck cards -->
-                <RowDefinition Height="16"/>                                        <!-- gap -->
+                <RowDefinition Height="16"/>                                        <!-- C2 splitter -->
                 <RowDefinition x:Name="TransportRow" Height="Auto" MinHeight="46"/> <!-- transport -->
-                <RowDefinition Height="16"/>                                        <!-- gap -->
+                <RowDefinition Height="16"/>                                        <!-- C3 splitter -->
                 <RowDefinition x:Name="CrossfaderRow" Height="Auto" MinHeight="44"/><!-- crossfader -->
             </Grid.RowDefinitions>
+
+            <shell:ShellSplitter x:Name="TransportSeam" Grid.Row="1"/>
+            <shell:ShellSplitter x:Name="CrossfaderSeam" Grid.Row="3"/>
 
         <!-- ================= Decks ================= -->
         <!-- Three columns: a card, the mix EQ, a card. The middle column was a 12 px
@@ -969,7 +993,11 @@
                 </Style>
 
             </Border.Resources>
-            <StackPanel>
+            <!-- Centred for the same reason as the transport: a vertical StackPanel
+                 pins its child to the top, so extra C3 height became dead space
+                 below. At the default height the content box equals this StackPanel's
+                 height, so nothing moves. -->
+            <StackPanel VerticalAlignment="Center">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <!-- The right-hand group (karaoke pill, mic, master) is about
@@ -1124,7 +1152,11 @@
              crossfader/mic/master, waveforms. These act on the active deck (the
              deck the lyrics clock follows). -->
         <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,6,0,0" Padding="12,6">
-            <Grid>
+            <!-- Centred, not stretched: the row is content-sized until C2 is dragged.
+                 At the default height this is a no-op (the content box equals this
+                 Grid's 40 px of controls); extra height then splits evenly above and
+                 below instead of all landing under the controls. -->
+            <Grid VerticalAlignment="Center">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
@@ -1339,8 +1371,9 @@
              hold - same Tag ("primary"/"karaoke"), same Loaded/SizeChanged handlers -
              so MainWindow.xaml.cs draws them exactly as before; only their parent
              and therefore their width changed. -->
-        <!-- C4: between the deck block and the waveform card. -->
-        <shell:ShellSplitter x:Name="WaveformSeam" Grid.Row="1" Margin="0,4,0,0"/>
+        <!-- C4: between the deck block and the waveform card. No margin: the
+             splitter stretches to the whole 16 px row, so all of it drags. -->
+        <shell:ShellSplitter x:Name="WaveformSeam" Grid.Row="1"/>
 
         <Border Grid.Row="2" Style="{StaticResource Card}" Padding="8,4" Margin="0,6,0,0">
             <Grid>

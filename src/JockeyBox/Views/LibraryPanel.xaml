@@ -126,7 +126,9 @@
                         <!-- C1: playlists against the track table, dragged left or
                              right. The rail is the side that gives way - the table
                              needs 346 px for its six columns, so the seam refuses to
-                             go below 120 and stops at 320 before the table clips. -->
+                             go below 120 and stops at 260 once the dock is widened
+                             (the pane tops out at 660; 320 never fit beside the
+                             table, so the drag used to stop at the table floor). -->
                         <shell:ShellSplitter x:Name="PlaylistSeam" Grid.Column="1"
                                              VerticalAlignment="Stretch" Margin="2,0"/>
                         <!-- Playlist rail. Wraps the existing tree grid, so the

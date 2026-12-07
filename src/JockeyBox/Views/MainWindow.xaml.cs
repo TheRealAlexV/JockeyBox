@@ -45,20 +45,24 @@ public partial class MainWindow : Window
 
         // The centre column's seams. C1 (playlists against tracks) lives inside
         // LibraryPanel and wires itself there, because that panel is also hosted in
-        // a popped-out window where this window is not in the tree. C4 is bound here.
-        // The transport and crossfader bands are content-sized, so their seams were
-        // removed: they could only pad a control row and take height from the
-        // waveform. No seam invents a position: with nothing stored the layout's own
-        // size stands, so a fresh install looks exactly as before.
+        // a popped-out window where this window is not in the tree. C2, C3 and C4
+        // are bound here. No seam invents a position: with nothing stored the
+        // layout's own size stands, so a fresh install looks exactly as before.
         _waveformSeam = _vm.SettingsRef.Seam("waveform");
         WaveformSeam.BindRow(WaveformRow, WaveformRow.MinHeight, WaveformBandMax,
                              "waveform", "Resize the waveform strip", _vm.SettingsRef);
-        // "As tall as the room allows" is the automatic position, not a pin: a drag
-        // to the top stores auto, so resizing taller keeps growing the band.
-        WaveformSeam.IsAuto = value => value >= RoomForWaveform() - 0.5;
+        TransportSeam.BindRow(TransportRow, TransportRow.MinHeight, 220,
+                              "cards.transport", "Resize the transport", _vm.SettingsRef);
+        CrossfaderSeam.BindRow(CrossfaderRow, CrossfaderRow.MinHeight, 180,
+                               "transport.crossfader", "Resize the crossfader",
+                               _vm.SettingsRef);
+        // A dragged waveform band is a preference: it wins over the automatic fill,
+        // including when it is taller than the window (the shell then scrolls). A
+        // drag that lands exactly on the floor is stored as the floor value, not 0:
+        // 0 means "fill the room", which would spring the strip back open.
         WaveformSeam.Changed += (_, value) =>
         {
-            _waveformSeam = value >= RoomForWaveform() - 0.5 ? 0 : value;
+            _waveformSeam = value;
             ApplyWaveformBand();
         };
         UpdateDeckBlockFloor();
@@ -204,16 +208,15 @@ public partial class MainWindow : Window
     ///
     /// <para><b>Why.</b> <c>ShellScroll</c> measures its content at infinite height,
     /// and under that constraint the star rows degrade to content-sized ones, so the
-    /// waveform row took its 84 px floor and the strip lost the rest of the viewport.
-    /// The waveform canvases draw from their own height, so that reads as a shrunken
-    /// deck, not as a scroll.</para>
+    /// waveform row takes its floor instead of the rest of the viewport. The waveform
+    /// canvases draw from their own height, so that reads as a shrunken deck, not as
+    /// a scroll.</para>
     ///
     /// <para><b>Why the band and not the cards.</b> The deck cards hold fixed
     /// content, so giving them the leftover only stretches their background. The
     /// band's content is the peaks, and they scale with the canvas, so the band is
-    /// the one element that can own spare height without looking empty. At a short
-    /// window the band still stops at its 84 px floor, which is what lets the root
-    /// scroller start instead of the waveforms eating the deck.</para>
+    /// the one element that can own spare height without looking empty. A drag past
+    /// the window's room is allowed: the shell scrolls instead of clamping it.</para>
     ///
     /// <para><b>Why the deck floor, not its actual height.</b> The deck block is the
     /// star, so its actual height is whatever the waveform leaves. Deriving the
@@ -228,13 +231,11 @@ public partial class MainWindow : Window
         double room = RoomForWaveform();
         if (room <= 0) return;
 
-        // A seam the operator dragged wins over the automatic fill, but never
-        // exceeds the room and never eats into what the deck block needs. A
-        // smaller stored band hands the difference to the deck cards, which is the
-        // only deliberate way to get a shorter waveform.
+        // A seam the operator dragged wins over the automatic fill. There is no
+        // room ceiling: a band taller than the window scrolls (ShellScroll) rather
+        // than being silently clamped, and the floor keeps it from vanishing.
         double wanted = _waveformSeam > 0 ? _waveformSeam : room;
-        double band = Math.Max(WaveformRow.MinHeight,
-                               Math.Min(Math.Min(room, wanted), WaveformBandMax));
+        double band = Math.Max(WaveformRow.MinHeight, Math.Min(wanted, WaveformBandMax));
         var waveformRow = new GridLength(band);
         if (WaveformRow.Height == waveformRow) return;
         WaveformRow.Height = waveformRow;
@@ -282,6 +283,8 @@ public partial class MainWindow : Window
         switch (seam)
         {
             case "waveform": WaveformSeam.MoveTo(size); return true;
+            case "cards.transport": TransportSeam.MoveTo(size); return true;
+            case "transport.crossfader": CrossfaderSeam.MoveTo(size); return true;
             case "lib.playlists":
                 return FindLibrary(this)?.MoveSeam(seam, size) ?? false;
             default:
