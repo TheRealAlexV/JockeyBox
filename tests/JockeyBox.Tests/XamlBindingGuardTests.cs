@@ -58,6 +58,10 @@ public sealed class XamlBindingGuardTests
         // Views with a context of their own.
         ["PreviewBar.xaml"] = typeof(PreviewBarViewModel),
         ["DiagnosticsWindow.xaml"] = typeof(DiagnosticsViewModel),
+        // About builds its own AboutViewModel in code: a window inherits no context
+        // from the main window, so BuildLine, InformationalVersion, LinkText and
+        // LinkUrl are checked against it, not against MainViewModel.
+        ["AboutWindow.xaml"] = typeof(AboutViewModel),
         ["YouTubeSearchWindow.xaml"] = typeof(YouTubeSearchViewModel),
         ["SpotifySetupDialog.xaml"] = typeof(SpotifySetupDialog),
         ["YouTubeAuthDialog.xaml"] = typeof(YouTubeAuthDialog),

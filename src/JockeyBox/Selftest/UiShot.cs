@@ -112,6 +112,10 @@ internal static class UiShot
         Window window = target switch
         {
             "settings" => BuildSettingsWindow(),
+            // About: a leaf window with no engine and no settings, so the capture
+            // shows exactly what the rail button and Help open, not a stubbed version
+            // of it. Its version line is the running build's own.
+            "about" => new AboutWindow(),
             // Diagnostics against a fresh engine: an idle engine is the honest state of a
             // process that has not been asked to play anything, and it still exercises
             // every read on the panel.
@@ -493,6 +497,14 @@ internal static class UiShot
                 signal = (() => settingsWindow.MicListRendered,
                           () => $"MicList rendered={settingsWindow.MicListRendered}");
                 waitedOn = "settings post-layout pass (MicList)";
+            }
+            else if (window is AboutWindow aboutWindow)
+            {
+                // Static content: the only pending work is the window's own
+                // Loaded-priority pass, which cannot run before the dispatcher does.
+                signal = (() => aboutWindow.LinkRendered,
+                          () => $"about rendered={aboutWindow.LinkRendered}");
+                waitedOn = "about post-layout pass";
             }
             else if (window.DataContext is Views.Studio.KaraokeStudioViewModel studioVm)
             {

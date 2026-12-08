@@ -146,6 +146,54 @@
         </Style>
 
 
+        <!-- Help menu: the header's only menu-bar entry. The app's MenuItem template
+             opens submenus to the right (it was written for the version list nested
+             inside a deck card), which at the right edge of the window would put the
+             popup outside it. This header item opens downward, and reuses the popup
+             surface the other menus use: PanelAltBrush, BorderBrush, 6 px corners. -->
+        <Style x:Key="HelpMenuHeader" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Grid>
+                            <Border x:Name="bd" Background="Transparent" CornerRadius="4"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"
+                                                  VerticalAlignment="Center"/>
+                            </Border>
+                            <Popup x:Name="PART_Popup" Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsSubmenuOpen}"
+                                   AllowsTransparency="True" Focusable="False"
+                                   PopupAnimation="Fade">
+                                <Border Background="{StaticResource PanelAltBrush}"
+                                        BorderBrush="{StaticResource BorderBrush}"
+                                        BorderThickness="1" CornerRadius="6"
+                                        Padding="4" Margin="0,2,0,0">
+                                    <StackPanel IsItemsHost="True"
+                                                KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="bd" Property="Background"
+                                        Value="{StaticResource HoverBrush}"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSubmenuOpen" Value="True">
+                                <Setter TargetName="bd" Property="Background"
+                                        Value="{StaticResource HoverBrush}"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <DataTemplate x:Key="DeckCardTemplate" DataType="{x:Type vm:DeckViewModel}">
             <!-- Bottom padding matched to the top: 20 px of it hung below the cue
                  bank as an empty band on both cards, which is the slack the review
@@ -897,6 +945,17 @@
              are declared, so Settings and the monitor cluster claim the right edge
              first and the title gets what is left of it and ellipsises. -->
         <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="False">
+            <!-- Help: About is reachable here and on the rail. It is declared first so
+                 it takes the window's far right edge, where a help menu belongs; the
+                 two buttons that follow were already docked right of everything else
+                 and keep their order. -->
+            <Menu DockPanel.Dock="Right" Margin="0,0,10,0" VerticalAlignment="Center"
+                  Background="Transparent" IsMainMenu="False">
+                <MenuItem Header="Help" Style="{StaticResource HelpMenuHeader}">
+                    <MenuItem Header="About JockeyBox" Click="OnAboutClick"/>
+                </MenuItem>
+            </Menu>
+
             <Button DockPanel.Dock="Right" Content="&#x2699; Settings" HorizontalAlignment="Right"
                     Click="OnSettingsClick"/>
 
@@ -991,10 +1050,18 @@
                                 AutomationProperties.Name="Settings"
                                 ToolTip="Settings: library, audio devices, virtual devices, performance, advanced"/>
                         <Button x:Name="RailDiagnostics" Style="{StaticResource RailCommand}"
-                                Content="DIAG" Margin="0"
+                                Content="DIAG"
                                 Click="OnDiagnosticsClick"
                                 AutomationProperties.Name="Diagnostics"
                                 ToolTip="Build identity, engine facts, strip chains and live bus peaks. Read-only."/>
+                        <!-- About sits below Diagnostics: it is the last thing anyone
+                             opens, and the rail's bottom stack runs from "change the app"
+                             to "read about the app". -->
+                        <Button x:Name="RailAbout" Style="{StaticResource RailCommand}"
+                                Content="ABOUT" Margin="0"
+                                Click="OnAboutClick"
+                                AutomationProperties.Name="About"
+                                ToolTip="About JockeyBox: version, commit, credits and the project link. Read-only."/>
                     </StackPanel>
                     <StackPanel x:Name="RailStack">
                         <ToggleButton x:Name="LibraryToggle" Style="{StaticResource RailButton}"

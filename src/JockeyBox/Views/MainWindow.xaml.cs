@@ -26,6 +26,12 @@ public partial class MainWindow : Window
     /// <summary>True while the modal Settings dialog owns the UI; blocks a second open.</summary>
     private bool _settingsOpen;
 
+    /// <summary>
+    /// The one About window, or null when none is open. Modeless and single-instance:
+    /// a second request focuses this instead of building a duplicate.
+    /// </summary>
+    private AboutWindow? _about;
+
     // The console's own actions ("Clear finished", per-job Cancel, the clipboard
     // buttons) live with the console in Views/ActivityPanel.xaml.cs: they act on
     // ActivityFeed.Shared, and a popped-out panel is a different window, so a
@@ -559,6 +565,35 @@ public partial class MainWindow : Window
     /// </summary>
     private void OnDiagnosticsClick(object sender, RoutedEventArgs e)
         => new DiagnosticsWindow(_vm.Transport.Engine, _vm.SettingsRef) { Owner = this }.Show();
+
+    /// <summary>
+    /// The About window, opened from the rail and from Help. Modeless: it is a
+    /// leaf window with nothing to wait for, and a modal one would stop the operator
+    /// working the transport while they read a paragraph about the author.
+    ///
+    /// <para>Single instance. Both entry points share it, so a second click while it
+    /// is already up brings that window forward instead of stacking an identical one
+    /// behind it. The window clears the field itself when it closes, which is what
+    /// keeps "is it open" answerable without subscribing to anything.</para>
+    /// </summary>
+    private void OnAboutClick(object sender, RoutedEventArgs e) => ShowAbout();
+
+    private void ShowAbout()
+    {
+        if (_about is { } existing)
+        {
+            if (existing.WindowState == WindowState.Minimized)
+                existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            existing.Focus();
+            return;
+        }
+
+        var about = new AboutWindow { Owner = this };
+        about.Closed += (_, _) => _about = null;
+        _about = about;
+        about.Show();
+    }
 
 
     /// <summary>
