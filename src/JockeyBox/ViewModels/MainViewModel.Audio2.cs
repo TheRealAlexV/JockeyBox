@@ -10,6 +10,8 @@ using JockeyBox.Playback;
 using JockeyBox.Settings;
 using JockeyBox.Api;
 using JockeyBox.Audio.Transition;
+using JockeyBox.Data;
+using JockeyBox.Jobs;
 using JockeyBox.Library;
 using JockeyBox.Tools;
 
@@ -74,6 +76,7 @@ public partial class MainViewModel
 
     /// <summary>Loopback API for the Stream Deck plugin and browser overlays.</summary>
     private LocalApiServer? _api;
+    private SongJobService? _songJobs;
 
     /// <summary>Global hotkeys for soundboard pads.</summary>
     private GlobalHotkeyService? _hotkeys;
@@ -407,6 +410,20 @@ public partial class MainViewModel
     private void StartLocalApi()
     {
         _api = new LocalApiServer();
+
+        // The durable song-prep runner is only meaningful with a database behind
+        // it (it is the store that makes a job resumable); with JSON-only mode the
+        // /jobs routes simply do not exist.
+        if (LibraryDatabase.Current is { } db)
+        {
+            _songJobs = new SongJobService(
+                db,
+                key => LibraryDatabase.Snapshot.Current.FindByKey(key),
+                new KaraokeAssetRepository(db),
+                _trackMeta,
+                _settings);
+        }
+
         _api.Configure(
             _settings.ApiToken,
             padSource: () => Soundboard.Pads
@@ -429,7 +446,10 @@ public partial class MainViewModel
             },
             addSound: async (path, url) => await AddSoundFromApiAsync(path, url),
             cueRouter: CreateCueApiRouter(),
-            mixerRouter: CreateMixerApiRouter());
+            mixerRouter: CreateMixerApiRouter(),
+            jobRouter: _songJobs is null ? null : new JobApiRouter(_songJobs, _settings.ApiToken));
+
+        _songJobs?.ResumeOnBoot();
 
         Log.Info("mixer api: /mixer/devices, /mixer/controls, /mixer/strips/{slug}, /mixer/preset, /mixer/enabled");
 
@@ -569,6 +589,8 @@ public partial class MainViewModel
         StopCueHotkeys();
         _hotkeys?.Dispose();
         _hotkeys = null;
+        _songJobs?.Dispose();
+        _songJobs = null;
         _api?.Dispose();
         _api = null;
     }

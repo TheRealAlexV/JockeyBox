@@ -52,6 +52,7 @@ public sealed class LocalApiServer : IDisposable
     private Func<string?, string?, Task<ApiAddResult>>? _addSound;
     private CueApiRouter? _cueRouter;
     private MixerApiRouter? _mixerRouter;
+    private JobApiRouter? _jobRouter;
     private string _token = string.Empty;
     private Task? _loop;
 
@@ -73,7 +74,8 @@ public sealed class LocalApiServer : IDisposable
         Func<ApiState> stateSource,
         Func<string?, string?, Task<ApiAddResult>>? addSound = null,
         CueApiRouter? cueRouter = null,
-        MixerApiRouter? mixerRouter = null)
+        MixerApiRouter? mixerRouter = null,
+        JobApiRouter? jobRouter = null)
     {
         _token = token ?? string.Empty;
         _padSource = padSource;
@@ -83,6 +85,7 @@ public sealed class LocalApiServer : IDisposable
         _addSound = addSound;
         _cueRouter = cueRouter;
         _mixerRouter = mixerRouter;
+        _jobRouter = jobRouter;
     }
 
     /// <summary>Start listening on 127.0.0.1:<paramref name="port"/> (falls back to the next free port).</summary>
@@ -274,6 +277,32 @@ public sealed class LocalApiServer : IDisposable
                 }
 
                 var outcome = _mixerRouter.Handle(method, path, body);
+                context.Response.StatusCode = outcome.Status;
+                await WriteRawJsonAsync(context.Response, outcome.Json).ConfigureAwait(false);
+                return;
+            }
+
+            // Song preparation: body on POST only; the router re-checks the token so
+            // a direct call cannot bypass the listener's door.
+            if (_jobRouter != null && JobApiRouter.Handles(path))
+            {
+                string? body = null;
+                if (method == "POST")
+                {
+                    var read = await ReadBodyAsync(context.Request).ConfigureAwait(false);
+                    if (!read.Ok)
+                    {
+                        Log.Warn($"local api: refused {method} {path} ({read.Status}): {read.Error}");
+                        context.Response.StatusCode = read.Status;
+                        await WriteTextAsync(context.Response, read.Error).ConfigureAwait(false);
+                        return;
+                    }
+
+                    body = read.Body;
+                }
+
+                var outcome = _jobRouter.Handle(
+                    method, path, body, context.Request.Headers["Authorization"]);
                 context.Response.StatusCode = outcome.Status;
                 await WriteRawJsonAsync(context.Response, outcome.Json).ConfigureAwait(false);
                 return;

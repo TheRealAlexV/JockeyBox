@@ -22,11 +22,41 @@ public sealed class SchemaTests
         Assert.Equal(JockeyBoxDatabase.SchemaVersion, version);
     }
 
+    [Fact]
+    public void Version8_Database_GainsSongJobsAndAdvancesTo9()
+    {
+        using var fixture = new TestDatabase();
+
+        // Simulate a v8 file: the table did not exist and user_version said 8.
+        fixture.Database.WithWriter(conn =>
+        {
+            JockeyBoxDatabase.Execute(conn, "DROP TABLE IF EXISTS song_jobs;");
+            JockeyBoxDatabase.Execute(conn, "PRAGMA user_version = 8;");
+        });
+
+        // A fresh instance over the same file: the shared fixture is already
+        // initialised, so its Initialize() would stop at the guard and never run
+        // the v8 -> v9 migration.
+        using var migrated = new JockeyBoxDatabase(
+            System.IO.Path.Combine(fixture.Directory, "library.db"));
+        migrated.Initialize();
+
+        var version = migrated.Read(conn =>
+            Convert.ToInt32(JockeyBoxDatabase.Scalar(conn, "PRAGMA user_version;")));
+        Assert.Equal(9, version);
+
+        var found = migrated.Read(conn =>
+            Convert.ToInt32(JockeyBoxDatabase.Scalar(conn,
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'song_jobs';")));
+        Assert.Equal(1, found);
+    }
+
     [Theory]
     [InlineData("tracks")]
     [InlineData("playlists")]
     [InlineData("playlist_items")]
     [InlineData("karaoke_assets")]
+    [InlineData("song_jobs")]
     [InlineData("soundboard")]
     [InlineData("tracks_fts")]
     [InlineData("schema_info")]

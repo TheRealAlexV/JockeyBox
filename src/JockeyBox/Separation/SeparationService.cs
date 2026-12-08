@@ -1,7 +1,9 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using System.Windows.Threading;
 using JockeyBox.Activity;
+using JockeyBox.Data;
 using JockeyBox.Downloads;
 using JockeyBox.Library;
 using JockeyBox.Settings;
@@ -34,6 +36,8 @@ public class SeparationService : IDisposable
     private readonly SeparationEngine _engine;
     private readonly AppSettings _settings;
     private readonly Dispatcher _dispatcher;
+    private readonly KaraokeAssetRepository? _assets;
+    private readonly Func<TrackEntry, TrackRecord?>? _resolveTrack;
     private readonly Channel<Job> _queue = Channel.CreateUnbounded<Job>();
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
@@ -46,11 +50,15 @@ public class SeparationService : IDisposable
     /// <summary>Raised on the UI thread when a job finishes successfully.</summary>
     public event Action<TrackEntry, string>? Completed;
 
-    public SeparationService(AppSettings settings, Dispatcher dispatcher)
+    public SeparationService(AppSettings settings, Dispatcher dispatcher,
+        KaraokeAssetRepository? assets = null,
+        Func<TrackEntry, TrackRecord?>? resolveTrack = null)
     {
         _settings = settings;
         _engine = new SeparationEngine(settings);
         _dispatcher = dispatcher;
+        _assets = assets;
+        _resolveTrack = resolveTrack;
         _worker = Task.Run(WorkerLoopAsync);
     }
 
@@ -220,6 +228,11 @@ public class SeparationService : IDisposable
                 output = await _engine.SeparateAsync(request, progress, ct);
             }
 
+            // The manifest is the authority for "this stem exists"; without this
+            // row the finished file was invisible to every consumer that asks
+            // karaoke_assets instead of stat-ing a sibling name.
+            RecordManifest(job, output);
+
             await _dispatcher.InvokeAsync(() =>
             {
                 lock (_lock) _jobs.Remove(job.Key);
@@ -335,6 +348,39 @@ public class SeparationService : IDisposable
         var flat = string.Join(" \u00b7 ",
             s.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         return flat.Length > 240 ? flat[..240] : flat;
+    }
+
+    private void RecordManifest(Job job, string output)
+    {
+        if (_assets is null || _resolveTrack is null) return;
+
+        var record = _resolveTrack(job.Entry);
+        if (record is null) return;
+
+        try
+        {
+            string hash;
+            using (var stream = File.OpenRead(job.MusicPath))
+                hash = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+
+            _assets.Set(new KaraokeAsset
+            {
+                TrackId = record.Id,
+                Variant = KaraokeNaming.VariantOf(job.Mode),
+                Path = output,
+                OffsetMs = 0,
+                AddedUtc = DateTime.UtcNow,
+                Model = SeparationModels.For(job.Mode).Filename,
+                SourceHash = hash,
+                Status = "ready",
+                DurationMs = (long)Math.Round(job.Entry.Duration.TotalMilliseconds),
+            });
+        }
+        catch (Exception ex)
+        {
+            // The file is fine; a manifest write must never turn a render into a failure.
+            Log.Warn($"karaoke manifest: could not record {Path.GetFileName(output)}: {ex.Message}");
+        }
     }
 
     public void Dispose()

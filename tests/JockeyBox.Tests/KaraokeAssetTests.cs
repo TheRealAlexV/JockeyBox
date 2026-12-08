@@ -52,7 +52,7 @@ public sealed class KaraokeAssetTests
             using var migrated = new JockeyBoxDatabase(path);
             migrated.Initialize();
 
-            Assert.Equal(8, migrated.Read(conn =>
+            Assert.Equal(JockeyBoxDatabase.SchemaVersion, migrated.Read(conn =>
                 Convert.ToInt32(JockeyBoxDatabase.Scalar(conn, "PRAGMA user_version;"))));
 
             // Every v8 column is back, and the row that was there before is intact.

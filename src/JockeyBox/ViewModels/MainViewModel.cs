@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using JockeyBox.Audio;
 using JockeyBox.Audio.Beat;
+using JockeyBox.Data;
 using JockeyBox.Downloads;
 using JockeyBox.Library;
 using JockeyBox.Lyrics;
@@ -208,7 +209,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _lyricsService = new LyricsService(_settings);
         _lyricAlignment = new LyricAlignmentService(_trackMeta, _lyricsService);
         _separation = new SeparationService(_settings,
-            System.Windows.Application.Current.Dispatcher);
+            System.Windows.Application.Current.Dispatcher,
+            LibraryDatabase.Current is { } separationDb ? new KaraokeAssetRepository(separationDb) : null,
+            track => track.MusicPath is { } musicPath ? LibraryDatabase.Tracks?.GetByPath(musicPath) : null);
         _separation.StatusChanged += message => StatusText = message;
 
         // A finished render writes a file the library has never scanned: the

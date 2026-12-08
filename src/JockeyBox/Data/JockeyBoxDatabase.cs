@@ -30,7 +30,7 @@ namespace JockeyBox.Data;
 public sealed class JockeyBoxDatabase : IDisposable
 {
     /// <summary>Latest schema version this build understands.</summary>
-    public const int SchemaVersion = 8;
+    public const int SchemaVersion = 9;
 
     private const string AppFolderName = "JockeyBox";
     private const string DatabaseFileName = "library.db";
@@ -410,6 +410,7 @@ public sealed class JockeyBoxDatabase : IDisposable
         6 => Migration6HotCues,
         7 => Migration7PairHotCues,
         8 => Migration8KaraokeAssets,
+        9 => Migration9SongJobs,
         _ => throw new ArgumentOutOfRangeException(nameof(version), version, "No such migration"),
     };
 
@@ -690,5 +691,28 @@ public sealed class JockeyBoxDatabase : IDisposable
     /// </summary>
     private const string Migration8KaraokeAssets = """
         -- v8: karaoke_assets columns are added by EnsureColumn in Initialize.
+        """;
+
+    /// <summary>
+    /// v9: <c>song_jobs</c> is the durable, resumable record of a song's
+    /// preparation (two sticks, timed lyrics, manifest rows). It is a new,
+    /// independent table, so the step is a plain create and rewrites nothing.
+    /// The state index keeps <see cref="SongJobStore.ListActive"/> and the boot
+    /// sweep cheap as the table accumulates finished history.
+    /// </summary>
+    private const string Migration9SongJobs = """
+        CREATE TABLE IF NOT EXISTS song_jobs (
+            id          TEXT    PRIMARY KEY NOT NULL,
+            track_key   TEXT    NOT NULL,
+            state       TEXT    NOT NULL,
+            stage       TEXT    NOT NULL,
+            progress    INTEGER NOT NULL DEFAULT 0,
+            detail      TEXT,
+            error       TEXT,
+            artifacts   TEXT,
+            created_utc TEXT    NOT NULL,
+            updated_utc TEXT    NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_song_jobs_state ON song_jobs(state);
         """;
 }
