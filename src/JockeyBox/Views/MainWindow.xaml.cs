@@ -446,6 +446,8 @@ public partial class MainWindow : Window
             case "activity": ActivitySeam.MoveTo(size); return true;
             case "lib.playlists":
                 return FindLibrary(this)?.MoveSeam(seam, size) ?? false;
+            case "spotify.playlists.height":
+                return FindSpotify(this)?.MoveSeam(seam, size) ?? false;
             default:
                 return false;
         }
@@ -455,8 +457,18 @@ public partial class MainWindow : Window
     internal string SeamSnapshot()
     {
         var settings = _vm.SettingsRef;
-        return string.Join(" ", new[] { "lib.playlists", "waveform" }
+        return string.Join(" ", new[] { "lib.playlists", "spotify.playlists.height", "waveform" }
             .Select(key => $"{key}={settings.Seam(key):0.#}"));
+    }
+
+    /// <summary>The SPOTIFY tab's view wherever it is realized, for its folded rail seam.</summary>
+    private static SpotifyView? FindSpotify(DependencyObject root)
+    {
+        if (root is SpotifyView view) return view;
+        int children = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < children; i++)
+            if (FindSpotify(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
+        return null;
     }
 
     /// <summary>The LIBRARY panel wherever it currently lives: docked, or in its own window.</summary>
@@ -481,6 +493,19 @@ public partial class MainWindow : Window
     /// the operator had to stop by pid on 2026-11-11, with no exit-path line in
     /// the log beyond the step that threw. Log it and let the close finish.</para>
     /// </summary>
+    /// <summary>
+    /// Stop the audio graph from the application's exit path, which may run after this window's
+    /// close already disposed the view model. Both calls are idempotent and bounded.
+    /// </summary>
+    internal void ShutdownAudioGraph()
+    {
+        try { _vm.Transport.Engine.Stop(); }
+        catch (Exception ex) { Tools.Log.Warn($"shutdown: engine stop failed ({ex.Message})"); }
+
+        try { _vm.Transport.Engine.Mics.DrainRetired(); }
+        catch (Exception ex) { Tools.Log.Warn($"shutdown: retired mic strips failed to drain ({ex.Message})"); }
+    }
+
     private void CloseViewModel()
     {
         try

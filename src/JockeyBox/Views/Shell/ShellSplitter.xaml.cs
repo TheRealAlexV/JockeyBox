@@ -78,11 +78,18 @@ public partial class ShellSplitter : UserControl
     /// <summary>
     /// Resize a row. The bar lies horizontally between the rows either side of it.
     /// </summary>
+    /// <param name="otherMin">
+    /// What the band under the seam needs, when it has a fixed minimum of its own
+    /// (the track table's head, filter strip, column headers and one row). The
+    /// ceiling is then the host's height minus that, so a drag can never push the
+    /// content below the seam off the bottom of the pane.
+    /// </param>
     public void BindRow(RowDefinition row, double min, double max, string seam,
-                        string name, AppSettings? settings)
+                        string name, AppSettings? settings, double otherMin = 0)
     {
         _row = row;
         _column = null;
+        _otherMin = otherMin;
         _bindLength = row.Height;
         Common(min, max, seam, name, settings);
         row.MinHeight = min;
@@ -100,7 +107,34 @@ public partial class ShellSplitter : UserControl
             return;
         }
 
-        if (saved > 0) row.Height = new GridLength(Math.Clamp(saved, min, max));
+        if (saved > 0)
+        {
+            _desired = Math.Clamp(saved, min, max);
+            row.Height = new GridLength(_desired);
+        }
+
+        // A height remembered in a tall pane would push the table past its own
+        // floor in a short one, so a bounded row re-clamps with the host's height.
+        // It never persists, so growing the window again restores the position.
+        if (otherMin > 0) HookHostSize();
+    }
+
+    /// <summary>
+    /// Re-clamp whenever the host changes size. The control may be bound before it
+    /// is in the tree (a tab's DataContext can arrive first), so the hook waits for
+    /// Loaded in that case rather than being lost for the life of the seam.
+    /// </summary>
+    private void HookHostSize()
+    {
+        if (Parent is FrameworkElement host) host.SizeChanged += (_, _) => Reclamp();
+        else Loaded += (_, _) =>
+        {
+            if (Parent is FrameworkElement late) late.SizeChanged += (_, _) => Reclamp();
+        };
+
+        // The first layout can be shorter than the pane the height was dragged in,
+        // so clamp once as soon as the seam is loaded and has a host size.
+        if (IsLoaded) Reclamp(); else Loaded += (_, _) => Reclamp();
     }
 
     /// <summary>
@@ -213,10 +247,14 @@ public partial class ShellSplitter : UserControl
     /// </summary>
     private double EffectiveMax()
     {
-        if (_column is not null && _otherMin > 0
-            && Parent is FrameworkElement host && host.ActualWidth > 0)
+        if (_otherMin <= 0 || Parent is not FrameworkElement host) return _max;
+        if (_column is not null && host.ActualWidth > 0)
         {
             return Math.Max(_min, Math.Min(_max, host.ActualWidth - _otherMin - BarThickness));
+        }
+        if (_row is not null && host.ActualHeight > 0)
+        {
+            return Math.Max(_min, Math.Min(_max, host.ActualHeight - _otherMin - BarThickness));
         }
         return _max;
     }

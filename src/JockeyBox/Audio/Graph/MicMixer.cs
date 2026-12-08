@@ -77,9 +77,20 @@ public sealed class MicStrip : IDisposable
                 DeviceId, out string kind, out string endpoint, out int channel, out AsioChannelMode mode) &&
             channel >= 0 && string.Equals(kind, AsioDriverRegistry.Kind, StringComparison.Ordinal))
         {
-            var asio = new AsioInput(endpoint, channel, mode);
-            _source = asio;
-            DeviceLatencyFrames = asio.DeviceLatencyFrames;
+            try
+            {
+                var asio = new AsioInput(endpoint, channel, mode);
+                _source = asio;
+                DeviceLatencyFrames = asio.DeviceLatencyFrames;
+            }
+            catch (Exception ex)
+            {
+                // The shared driver could not be opened (unplugged, held by another client, or the
+                // owner timed out and poisoned it). The strip still exists and reads silence, so a
+                // settings apply never takes the whole device list down with one bad interface.
+                Log.Warn($"mic: ASIO source '{DeviceId}' failed to open ({ex.Message}), skipped");
+            }
+
             _strip = new InterleavedMixerStrip(AudioEngine.Rate, AudioEngine.Channels, AudioEngine.BlockFrames);
             return;
         }
@@ -949,19 +960,35 @@ public sealed class MicMixer : IDisposable
         foreach (var strip in _strips) strip.Maintain(blockFrames);
     }
 
-    public void Dispose()
+    /// <summary>
+    /// Disposes the strips still parked on the retired list. Called at shutdown after the engine
+    /// has stopped, when no render block can still hold them. Idempotent with <see cref="Dispose"/>.
+    /// </summary>
+    public void DrainRetired()
     {
-        MicStrip[] strips;
         MicStrip[] retired;
         lock (_gate)
         {
-            strips = _strips;
-            _strips = Array.Empty<MicStrip>();
             retired = _retired.ToArray();
             _retired.Clear();
         }
 
-        foreach (var strip in retired) strip.Dispose();
+        foreach (var strip in retired)
+        {
+            try { strip.Dispose(); } catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        MicStrip[] strips;
+        lock (_gate)
+        {
+            strips = _strips;
+            _strips = Array.Empty<MicStrip>();
+        }
+
+        DrainRetired();
 
         foreach (var strip in strips)
         {

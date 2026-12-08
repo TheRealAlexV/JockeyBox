@@ -138,46 +138,43 @@ public static class AsioSourceCatalog
 
     private static AsioDriverInfo ProbeDriver(string name)
     {
-        // Already open by this process (an enabled strip): join the shared client so the probe
-        // opens no second client and does not interrupt the running capture.
-        try
+        // Already open by this process (an enabled strip): answer from the live instance on the
+        // owner thread. Nothing is opened and nothing is closed, which is what removes the
+        // app's self-collision on single-client drivers.
+        if (AsioDriverRegistry.Shared.TryGetLive(name, out AsioOut live, out int liveChannels))
         {
-            if (AsioDriverRegistry.Shared.FramesPerBuffer(name) > 0)
+            if (liveChannels <= 0)
             {
-                AsioOut device = AsioDriverRegistry.Shared.Acquire(name, out int channels, out _);
-                try
-                {
-                    return channels <= 0
-                        ? new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.Unavailable,
-                            "the open driver reports no inputs")
-                        : new AsioDriverInfo(name, channels, ReadNames(device, channels), AsioDriverState.Ready,
-                            "in use by JockeyBox");
-                }
-                finally
-                {
-                    AsioDriverRegistry.Shared.Release(name);
-                }
+                return new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.Unavailable,
+                    "the open driver reports no inputs");
+            }
+
+            try
+            {
+                return new AsioDriverInfo(name, liveChannels,
+                    AsioOwnership.Shared.InputChannelNames(name, live, liveChannels), AsioDriverState.Ready,
+                    "in use by JockeyBox");
+            }
+            catch (Exception ex)
+            {
+                LogProbeFailure(name, "Failed while reading the live client", ex);
+                return new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.Failed, Shorten(ex));
             }
         }
-        catch
-        {
-            // Fall through to a fresh probe; the join is an optimisation, not a requirement.
-        }
 
-        AsioOut? probe = null;
         try
         {
-            // The constructor loads the driver and builds its capabilities without starting
-            // playback, so this is a read of what the driver reports, not a capture.
-            probe = new AsioOut(name);
-            int channels = probe.DriverInputChannelCount;
-            if (channels <= 0)
+            // Runs on the owner thread: the constructor loads the driver and builds its
+            // capabilities without starting playback, so this is a read of what the driver
+            // reports, not a capture, and the temporary device is closed on the same thread.
+            IReadOnlyList<string> names = AsioOwnership.Shared.ProbeChannelNames(name);
+            if (names.Count == 0)
             {
                 return new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.Unavailable,
                     "the driver reports no inputs");
             }
 
-            return new AsioDriverInfo(name, channels, ReadNames(probe, channels), AsioDriverState.Ready, null);
+            return new AsioDriverInfo(name, names.Count, names, AsioDriverState.Ready, null);
         }
         catch (Exception ex) when (AsioDriverRegistry.IsDeviceAlreadyOpen(ex))
         {
@@ -189,27 +186,11 @@ public static class AsioSourceCatalog
         catch (Exception ex)
         {
             // Missing DLL, ASE_NotPresent, ASE_HWMalfunction, a 32-bit registration under a
-            // 64-bit host, an apartment mismatch: carry the driver's own words, never "in use".
+            // 64-bit host, an apartment mismatch, an owner timeout: carry the driver's own
+            // words, never "in use".
             LogProbeFailure(name, "Failed", ex);
             return new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.Failed, Shorten(ex));
         }
-        finally
-        {
-            try { probe?.Dispose(); } catch { /* the probe's disposal must not mask the answer */ }
-        }
-    }
-
-    private static IReadOnlyList<string> ReadNames(AsioOut device, int channels)
-    {
-        var names = new string[channels];
-        for (int i = 0; i < channels; i++)
-        {
-            string? name = null;
-            try { name = device.AsioInputChannelName(i); } catch { /* index-only fallback below */ }
-            names[i] = name ?? "";
-        }
-
-        return names;
     }
 
     private static string Shorten(Exception ex)
