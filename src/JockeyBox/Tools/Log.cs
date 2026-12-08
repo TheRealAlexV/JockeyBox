@@ -88,6 +88,13 @@ public static class Log
     /// the life of the process, so <c>File.ReadAllText</c>/<c>ReadLines</c> (share
     /// mode <c>Read</c>) fail against it with a sharing violation: readers go
     /// through here instead of each one remembering the share mode.
+    ///
+    /// <para>Reads the file the held writer actually opened, not one re-derived from
+    /// the live <c>JOCKEYBOX_HOME</c>: that variable is read on every
+    /// <see cref="AppPaths.Home"/> access, so re-deriving the path here can name a
+    /// different home than the writer wrote into and the diagnostic would print a
+    /// log nobody wrote to. With no writer held, <see cref="FilePath"/> is the only
+    /// answer there is, so that stays the fallback.</para>
     /// </summary>
     public static string[] ReadLines()
     {
@@ -95,8 +102,9 @@ public static class Log
         {
             try
             {
-                if (!File.Exists(FilePath)) return Array.Empty<string>();
-                using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                string path = _writer?.BaseStream is FileStream held ? held.Name : FilePath;
+                if (!File.Exists(path)) return Array.Empty<string>();
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var reader = new StreamReader(stream);
                 var lines = new List<string>();
                 while (reader.ReadLine() is { } line) lines.Add(line);
