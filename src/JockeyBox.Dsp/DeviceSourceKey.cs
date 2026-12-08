@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace JockeyBox.Dsp;
 
 /// <summary>
@@ -129,5 +131,40 @@ public static class DeviceSourceKey
         endpointId = key[(colon + 1)..hash];
         channel = parsed;
         return endpointId.Length > 0;
+    }
+
+    /// <summary>
+    /// The operator-facing label for a per-channel source: the endpoint's own name plus the
+    /// channel span, "<c>Focusrite USB ASIO · Input 1 + Input 2</c>" for a stereo pair and
+    /// "<c>Focusrite USB ASIO · Input 1</c>" for a mono tap, using <paramref name="channelNames"/>
+    /// (index 0 is channel 1) when the driver reported a name. A missing or blank name falls back
+    /// to "<c>ch 2</c>", never to the raw key marker.
+    /// <para>
+    /// Only a composite key of <paramref name="kind"/> is rewritten. A whole-device key, a key of
+    /// another kind, or a malformed key is returned unchanged, so WASAPI labels stay byte-identical.
+    /// This is display only: the key itself (<see cref="Compose(string,string,int,AsioChannelMode)"/>)
+    /// remains the identity used by settings and the mixer.
+    /// </para>
+    /// </summary>
+    public static string DisplayName(string key, string kind, IReadOnlyList<string>? channelNames = null)
+    {
+        if (key is null) return "";
+        if (!TryParse(key, out string parsedKind, out string endpoint, out int channel, out AsioChannelMode mode) ||
+            channel < 0 ||
+            !string.Equals(parsedKind, kind, StringComparison.Ordinal))
+        {
+            return key;
+        }
+
+        string ChannelName(int offset) =>
+            channelNames is not null && offset >= 0 && offset < channelNames.Count &&
+            !string.IsNullOrWhiteSpace(channelNames[offset])
+                ? channelNames[offset].Trim()
+                : $"ch {offset + 1}";
+
+        string span = mode == AsioChannelMode.StereoPair
+            ? $"{ChannelName(channel)} + {ChannelName(channel + 1)}"
+            : ChannelName(channel);
+        return $"{endpoint} · {span}";
     }
 }

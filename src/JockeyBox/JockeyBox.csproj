@@ -20,6 +20,18 @@
   </PropertyGroup>
 
   <!--
+    JockeyBox uses no pen, touch or ink, but WPF still starts its pen/WISP worker
+    thread and dies on it (MS.Win32.Penimc CheckedUnlockWispObjectFromGit ->
+    UnlockWispManager on PenThreadWorker.ThreadProc), seconds after a secondary
+    window opens or closes. The host reads this switch from runtimeconfig.json
+    before Main, which is the only point early enough to stop the stylus stack
+    initialising at all.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.DisableStylusAndTouchSupport" Value="true" />
+  </ItemGroup>
+
+  <!--
     libVLC resolves its plugins relative to libvlc.dll on disk, so the native
     payload must stay loose next to the exe. Left alone, PublishSingleFile folds
     it into the bundle and extracts it to a directory libVLC never searches.
@@ -27,11 +39,36 @@
   <Target Name="KeepLibVlcPayloadLoose" BeforeTargets="_ComputeFilesToBundle">
     <ItemGroup>
       <ResolvedFileToPublish Update="@(ResolvedFileToPublish)"
-          Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Contains('libvlc'))">
+          Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Contains('libvlc')) Or $([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Contains('jbaec')) Or $([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Contains('libgcc_s_seh')) Or $([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Contains('libstdc++-6')) Or $([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Contains('libwinpthread-1'))">
         <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
       </ResolvedFileToPublish>
     </ItemGroup>
   </Target>
+
+  <ItemGroup>
+    <!--
+      Echo cancellation. jbaec.dll is resolved by P/Invoke from the application
+      directory, so it ships loose next to the exe like libVLC. Its MinGW runtime
+      imports are part of the payload; without them the load fails with
+      0x8007007E and AEC bypasses.
+    -->
+    <Content Include="..\..\third_party\webrtc-aec\out\jbaec.dll"
+             Link="jbaec.dll" CopyToOutputDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\third_party\webrtc-aec\out\libgcc_s_seh-1.dll"
+             Link="libgcc_s_seh-1.dll" CopyToOutputDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\third_party\webrtc-aec\out\libstdc++-6.dll"
+             Link="libstdc++-6.dll" CopyToOutputDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\third_party\webrtc-aec\out\libwinpthread-1.dll"
+             Link="libwinpthread-1.dll" CopyToOutputDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Audio engine: WASAPI multi-device output, sample providers, resampling -->

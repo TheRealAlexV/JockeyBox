@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -48,19 +49,57 @@ public partial class SettingsWindow : Window
     /// </summary>
     private readonly Func<IReadOnlyList<AsioDriverInfo>> _asioDrivers;
     private IReadOnlyList<AsioDriverInfo>? _asioDriversLoaded;
+    /// <summary>
+    /// Guards <see cref="_asioDriversLoaded"/> and makes the probe single-flight. Two threads
+    /// reach it: the deferred scan on the pool thread (<see cref="ScanAudioDevices"/>) and the
+    /// UI thread (<see cref="Drivers"/>, via Save and CollectMicDevices). ASIO is single-client,
+    /// so two overlapping probes would collide and each report "another application" — the
+    /// probe runs under this gate and its answer is computed once per dialog.
+    /// </summary>
+    private readonly object _asioProbeGate = new();
     /// <summary>The per-driver picker selection (mode + offset) not yet added as a source.</summary>
     private readonly Dictionary<string, AsioDraft> _asioDrafts = new(StringComparer.Ordinal);
     private bool _libraryToolsBusy;
 
+    /// <summary>
+    /// The real dialog defers the device scan: reading render/capture endpoints and
+    /// opening every ASIO driver to ask its channel count costs seconds, and it used
+    /// to run inside the constructor - i.e. on the UI thread, before the window could
+    /// be painted. Tests keep the synchronous path so they can assert the rows right
+    /// after Show.
+    /// </summary>
+    private readonly bool _deferAudioScan;
+    /// <summary>True while the deferred scan is in flight; Save must not read the placeholders.</summary>
+    private bool _audioScanPending;
+    /// <summary>
+    /// True when the deferred scan, or the pass that applies its result, failed. The
+    /// failure handler clears the mic rows and fills the routing boxes from a list it
+    /// could not read, so Save must keep its hands off the routing, delay and mic
+    /// fields for the rest of the dialog's life: writing them would store an empty mic
+    /// list over the saved one and mark every route as the operator's choice.
+    /// </summary>
+    private bool _audioScanFailed;
+    private bool _windowClosed;
+    /// <summary>Guards batched row rendering against a newer render clearing the panel.</summary>
+    private int _micRenderGeneration;
+
     public SettingsWindow(AppSettings settings, Func<IReadOnlyList<TrackEntry>>? tracks = null,
                           PlaylistStore? playlists = null, DeviceWatcher? deviceWatcher = null,
                           Func<IReadOnlyList<AudioDeviceInfo>>? outputDevices = null,
-                          Func<IReadOnlyList<AsioDriverInfo>>? asioDrivers = null)
+                          Func<IReadOnlyList<AsioDriverInfo>>? asioDrivers = null,
+                          bool deferAudioScan = false)
     {
+        // The dialog is opened from a click on the UI thread, so every line here is
+        // time the operator spends looking at a window that has not appeared yet.
+        // The phases are logged because "Settings is slow" has no other trace: by
+        // the time the window renders the cost is already inside the frame.
+        var openWatch = Stopwatch.StartNew();
         InitializeComponent();
+        long initMs = openWatch.ElapsedMilliseconds;
         _settings = settings;
         _tracks = tracks;
         _playlists = playlists;
+        _deferAudioScan = deferAudioScan;
         _listOutputs = outputDevices ?? ListOutputDevices;
         _asioDrivers = asioDrivers ?? AsioSourceCatalog.Probe;
         _oauth = new SpotifyOAuthService(settings);
@@ -85,10 +124,23 @@ public partial class SettingsWindow : Window
         UpdateSpotifyStatus();
 
         LoadDownloadSettings(settings);
-        LoadAudioSettings(settings);
+        long downloadMs = openWatch.ElapsedMilliseconds;
+        if (deferAudioScan)
+            DeferAudioSettings(settings);
+        else
+            LoadAudioSettings(settings);
+        long audioMs = openWatch.ElapsedMilliseconds;
 
         // After every control is stamped: this is the baseline Save merges against.
+        // The device scan may still be running, but the snapshot is settings state,
+        // not control state, so it is complete here either way.
         _snapshot = _settings.Clone();
+        long cloneMs = openWatch.ElapsedMilliseconds;
+
+        Log.Info(
+            $"settings open: xaml {initMs}ms, downloads {downloadMs - initMs}ms, "
+            + $"audio {(deferAudioScan ? "deferred" : $"{audioMs - downloadMs}ms")}, "
+            + $"clone {cloneMs - audioMs}ms, total {cloneMs}ms");
     }
 
     /// <summary>
@@ -103,19 +155,44 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void LoadAudioSettings(AppSettings settings)
     {
+        var outputsWatch = Stopwatch.StartNew();
         var devices = _listOutputs();
+        Log.Info($"settings open: output devices {outputsWatch.ElapsedMilliseconds}ms, count {devices.Count}");
+
+        ApplyOutputDevices(devices, settings);
+        SoundboardFollowsMainCheck.IsChecked = settings.SoundboardFollowsMain;
+
+        LoadMicDevices(settings);
+        LoadAudioShapeSettings(settings);
+    }
+
+    /// <summary>
+    /// The five routing combos. Split from the rest so the deferred scan can apply a
+    /// list that arrived after the window was already on screen.
+    /// </summary>
+    private void ApplyOutputDevices(IReadOnlyList<AudioDeviceInfo> devices, AppSettings settings,
+                                    bool interactive = true)
+    {
+        // A failed scan still fills the boxes with the saved routes (so the operator
+        // can read them) but leaves them inert: Save will not write them, and a live
+        // control whose edit is discarded is worse than a locked one that shows the
+        // stored value.
+        foreach (var box in RoutingBoxes()) box.IsEnabled = interactive;
+        foreach (var box in DeviceDelayBoxes()) box.IsEnabled = interactive;
 
         FillDeviceBox(MainOutputBox, devices, settings.MainOutputDeviceId);
         FillDeviceBox(KaraokeAidOutputBox, devices, settings.KaraokeAidOutputDeviceId);
         FillDeviceBox(RecordingOutputBox, devices, settings.RecordingOutputDeviceId);
         FillDeviceBox(SoundboardOutputBox, devices, settings.SoundboardOutputDeviceId);
         FillDeviceBox(MonitorOutputBox, devices, settings.MonitorOutputDeviceId);
+    }
 
-        SoundboardFollowsMainCheck.IsChecked = settings.SoundboardFollowsMain;
-
-
-        LoadMicDevices(settings);
-
+    /// <summary>
+    /// The audio controls that need no live device list: delay, tempo, transition and
+    /// the soundboard follow switch. These are cheap enough to stamp before Show.
+    /// </summary>
+    private void LoadAudioShapeSettings(AppSettings settings)
+    {
         OutputDelayBox.Text = settings.OutputDelayMs.ToString(CultureInfo.CurrentCulture);
         MainOutputDelayBox.Text = DeviceDelayText(settings, settings.MainOutputDeviceId);
         KaraokeAidOutputDelayBox.Text = DeviceDelayText(settings, settings.KaraokeAidOutputDeviceId);
@@ -132,6 +209,158 @@ public partial class SettingsWindow : Window
                 Tag = mode.ToString(),
             });
         SelectByTag(TransitionModeBox, settings.TransitionMode.ToString(), "AutoCrossfade");
+    }
+
+    // ================================================== deferred device scan
+
+    private sealed record AudioScan(
+        IReadOnlyList<AudioDeviceInfo> Outputs,
+        IReadOnlyList<AudioDeviceInfo> Inputs,
+        IReadOnlyList<AsioDriverInfo> Asio,
+        long ElapsedMs);
+
+    /// <summary>
+    /// Stamp the controls that need no hardware, show a scanning placeholder, and read
+    /// the devices once Loaded has painted the window. Opening Settings is a paint, not
+    /// a survey: enumerating endpoints and opening every ASIO driver used to happen in
+    /// the constructor, on the UI thread, before anything could be drawn.
+    /// </summary>
+    private void DeferAudioSettings(AppSettings settings)
+    {
+        SoundboardFollowsMainCheck.IsChecked = settings.SoundboardFollowsMain;
+        LoadAudioShapeSettings(settings);
+        ShowAudioScanPending();
+        _audioScanPending = true;
+        Closed += (_, _) => _windowClosed = true;
+        Loaded += OnAudioScanLoaded;
+    }
+
+    private void ShowAudioScanPending()
+    {
+        foreach (var box in RoutingBoxes())
+        {
+            box.IsEnabled = false;
+            box.Items.Clear();
+            box.Items.Add(new ComboBoxItem
+            {
+                Content = "Scanning audio devices\u2026",
+                Tag = "",
+                IsEnabled = false,
+            });
+            box.SelectedIndex = 0;
+        }
+
+        // The delay boxes are text inputs: if they stayed live, Save skips their
+        // values while the scan is pending, so anything typed would vanish without a
+        // word. They are inert for the same span as the combos and live again when a
+        // successful apply lands.
+        foreach (var box in DeviceDelayBoxes()) box.IsEnabled = false;
+
+        MicListPanel.Children.Clear();
+        MicListPanel.Children.Add(new TextBlock
+        {
+            Text = "Scanning audio devices\u2026",
+            Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
+            Margin = new Thickness(0, 2, 0, 6),
+        });
+    }
+
+    private ComboBox[] RoutingBoxes() =>
+    [
+        MainOutputBox, KaraokeAidOutputBox, RecordingOutputBox,
+        SoundboardOutputBox, MonitorOutputBox,
+    ];
+
+    private TextBox[] DeviceDelayBoxes() =>
+    [
+        MainOutputDelayBox, KaraokeAidOutputDelayBox, RecordingOutputDelayBox,
+        SoundboardOutputDelayBox, MonitorOutputDelayBox,
+    ];
+
+    private async void OnAudioScanLoaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OnAudioScanLoaded;
+        AudioScan scan;
+        try
+        {
+            scan = await Task.Run(ScanAudioDevices);
+        }
+        catch (Exception ex)
+        {
+            // A throw on the pool would take the process down. The dialog stays usable
+            // with None on every route instead, and the failure reaches the log.
+            Log.Error("settings open: audio device scan failed", ex);
+            if (!_windowClosed) ShowAudioScanFailed();
+            return;
+        }
+
+        if (_windowClosed) return;
+
+        try
+        {
+            using var crumb = UiBreadcrumb.Enter("settings open: apply audio devices");
+            ApplyOutputDevices(scan.Outputs, _settings);
+            // The scan already ran the single-flight probe, so this is normally the same list;
+            // keep whichever computed answer arrived first.
+            lock (_asioProbeGate) _asioDriversLoaded ??= scan.Asio;
+            LoadMicDevices(_settings, scan.Inputs);
+            _audioScanPending = false;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("settings open: applying audio devices failed", ex);
+            ShowAudioScanFailed();
+            return;
+        }
+
+        Log.Info(
+            $"settings open: audio scan applied ({scan.Outputs.Count} outputs, "
+            + $"{scan.Inputs.Count} inputs, {scan.Asio.Count} ASIO) after {scan.ElapsedMs}ms");
+    }
+
+    /// <summary>
+    /// Runs off the UI thread. The two WASAPI providers already swallow a broken audio
+    /// service; the ASIO probe gets its own guard because it opens native drivers.
+    /// </summary>
+    private AudioScan ScanAudioDevices()
+    {
+        var watch = Stopwatch.StartNew();
+        var outputs = _listOutputs();
+        long outputsMs = watch.ElapsedMilliseconds;
+        var inputs = ListInputDevices();
+        long inputsMs = watch.ElapsedMilliseconds - outputsMs;
+        IReadOnlyList<AsioDriverInfo> asio;
+        try
+        {
+            asio = AsioDriversOnce();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"settings open: ASIO probe failed on the scan thread: {ex.GetType().Name}: {ex.Message}");
+            asio = Array.Empty<AsioDriverInfo>();
+        }
+        long asioMs = watch.ElapsedMilliseconds - outputsMs - inputsMs;
+        Log.Info($"settings open: scan outputs {outputsMs}ms, inputs {inputsMs}ms, ASIO {asioMs}ms");
+        return new AudioScan(outputs, inputs, asio, watch.ElapsedMilliseconds);
+    }
+
+    private void ShowAudioScanFailed()
+    {
+        _audioScanPending = false;
+        _audioScanFailed = true;
+        lock (_asioProbeGate) _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
+        ApplyOutputDevices(Array.Empty<AudioDeviceInfo>(), _settings, interactive: false);
+        _micRows.Clear();
+        _micRenderGeneration++;
+        MicListPanel.Children.Clear();
+        MicListPanel.Children.Add(new TextBlock
+        {
+            Text = "Audio devices could not be read. Routing, delay and microphone settings "
+                   + "stay as saved and this window will not change them; see the log.",
+            Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
+            Margin = new Thickness(0, 2, 0, 6),
+        });
+        Dispatcher.BeginInvoke(() => MicListRendered = true, DispatcherPriority.Loaded);
     }
 
     /// <summary>Active render endpoints, default first; empty when there is no audio device.</summary>
@@ -265,10 +494,18 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void LoadMicDevices(AppSettings settings)
     {
+        var inputsWatch = Stopwatch.StartNew();
+        var inputs = ListInputDevices();
+        Log.Info($"settings open: input devices {inputsWatch.ElapsedMilliseconds}ms, count {inputs.Count}");
+        LoadMicDevices(settings, inputs);
+    }
+
+    private void LoadMicDevices(AppSettings settings, IReadOnlyList<AudioDeviceInfo> inputs)
+    {
         _micRows.Clear();
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var device in ListInputDevices())
+        foreach (var device in inputs)
         {
             var saved = settings.MicDevices.FirstOrDefault(
                 m => string.Equals(m.DeviceId, device.Id, StringComparison.OrdinalIgnoreCase));
@@ -312,6 +549,10 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void OnDeviceChange(DeviceChange change)
     {
+        // The initial scan owns the lists until it lands; a hotplug arriving in that
+        // window would enumerate on the UI thread and race the scan's apply pass.
+        if (_audioScanPending || _audioScanFailed || _windowClosed) return;
+
         var devices = _listOutputs();
         foreach (var box in new[]
                  {
@@ -387,6 +628,7 @@ public partial class SettingsWindow : Window
     private void RenderMicRows()
     {
         MicListPanel.Children.Clear();
+        int generation = ++_micRenderGeneration;
 
         // ASIO first: it is where the operator composes a source that the WASAPI list
         // cannot show at all. An empty driver list is rendered in words below, never as
@@ -408,9 +650,9 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        MicListPanel.Children.Add(GroupCaption($"ENABLED ({enabled.Count})"));
+        var elements = new List<FrameworkElement> { GroupCaption($"ENABLED ({enabled.Count})") };
         if (enabled.Count == 0)
-            MicListPanel.Children.Add(new TextBlock
+            elements.Add(new TextBlock
             {
                 Text = "None. Tick a device below to record from it.",
                 Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
@@ -418,18 +660,55 @@ public partial class SettingsWindow : Window
                 Margin = new Thickness(0, 0, 0, 8),
             });
         foreach (var row in enabled)
-            MicListPanel.Children.Add(BuildMicRow(row));
+            elements.Add(BuildMicRow(row));
 
         if (available.Count > 0)
         {
-            MicListPanel.Children.Add(GroupCaption("AVAILABLE"));
+            elements.Add(GroupCaption("AVAILABLE"));
             foreach (var row in available)
-                MicListPanel.Children.Add(BuildMicRow(row));
+                elements.Add(BuildMicRow(row));
         }
 
-        // The rows are in the tree but unmeasured. Queue the flag the capture waits
-        // on, so a screenshot of this dialog is taken after one layout pass.
-        Dispatcher.BeginInvoke(() => MicListRendered = true, DispatcherPriority.Loaded);
+        AddMicRowsInBatches(elements, generation);
+    }
+
+    /// <summary>
+    /// Add prepared rows now, or in small batches once the dialog is already visible.
+    /// A profile with hundreds of saved devices used to build every row inside the
+    /// open path; the deferred path shares that cost with the dispatcher instead of
+    /// freezing the window for a second after it appeared.
+    /// </summary>
+    private void AddMicRowsInBatches(List<FrameworkElement> elements, int generation)
+    {
+        if (!_deferAudioScan || elements.Count <= 60)
+        {
+            foreach (var element in elements)
+                MicListPanel.Children.Add(element);
+            // The rows are in the tree but unmeasured. Queue the flag the capture waits
+            // on, so a screenshot of this dialog is taken after one layout pass.
+            Dispatcher.BeginInvoke(() => MicListRendered = true, DispatcherPriority.Loaded);
+            return;
+        }
+
+        var pending = new Queue<FrameworkElement>(elements);
+        void Pump()
+        {
+            if (generation != _micRenderGeneration) return; // a newer render owns the panel
+            int added = 0;
+            while (pending.Count > 0 && added < 40)
+            {
+                MicListPanel.Children.Add(pending.Dequeue());
+                added++;
+            }
+            if (pending.Count == 0)
+            {
+                Dispatcher.BeginInvoke(() => MicListRendered = true, DispatcherPriority.Loaded);
+                return;
+            }
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Pump));
+        }
+
+        Pump();
     }
 
     /// <summary>
@@ -465,19 +744,33 @@ public partial class SettingsWindow : Window
     /// count opens it, and ASIO is single-client, so the answer is kept rather than the
     /// interface re-opened on every render.
     /// </summary>
-    private IReadOnlyList<AsioDriverInfo> Drivers()
-    {
-        if (_asioDriversLoaded != null) return _asioDriversLoaded;
-        try
-        {
-            _asioDriversLoaded = _asioDrivers() ?? Array.Empty<AsioDriverInfo>();
-        }
-        catch
-        {
-            _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
-        }
+    private IReadOnlyList<AsioDriverInfo> Drivers() => AsioDriversOnce();
 
-        return _asioDriversLoaded;
+    /// <summary>
+    /// Runs the ASIO probe at most once per dialog, on whichever thread gets there first. The
+    /// deferred scan (pool thread) and the UI thread both call this; the gate makes the second
+    /// caller wait for the first answer instead of opening the same single-client drivers
+    /// again, which would make each probe report the other as "another application".
+    /// </summary>
+    private IReadOnlyList<AsioDriverInfo> AsioDriversOnce()
+    {
+        lock (_asioProbeGate)
+        {
+            if (_asioDriversLoaded != null) return _asioDriversLoaded;
+            var probeWatch = Stopwatch.StartNew();
+            try
+            {
+                _asioDriversLoaded = _asioDrivers() ?? Array.Empty<AsioDriverInfo>();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"settings open: ASIO probe threw after {probeWatch.ElapsedMilliseconds}ms: {ex.GetType().Name}: {ex.Message}");
+                _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
+            }
+
+            Log.Info($"settings open: ASIO probe {probeWatch.ElapsedMilliseconds}ms, drivers {_asioDriversLoaded.Count}");
+            return _asioDriversLoaded;
+        }
     }
 
     private AsioDriverInfo? DriverByName(string name) =>
@@ -485,8 +778,12 @@ public partial class SettingsWindow : Window
 
     /// <summary>
     /// The ASIO block at the top of the mic panel: a caption, then for each installed
-    /// driver its live state and (when readable) the source composer. No drivers at all
-    /// is a real state and says so in words; it is never an empty box.
+    /// driver its live state and (when readable) the source composer. A driver the probe
+    /// could not open at all (<see cref="AsioDriverState.Failed"/>) is not listed: it cannot
+    /// be managed here and nothing the operator does in this window would change that. It is
+    /// still named once, dim, under the list, so it never disappears silently. No drivers at
+    /// all, or none that can be opened, is a real state and says so in words; it is never an
+    /// empty box.
     /// </summary>
     private void AddAsioSection()
     {
@@ -506,10 +803,45 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        foreach (var driver in drivers)
+        // InUse stays: that state is actionable (close the other application) and temporary.
+        // Only Failed is hidden, and only Failed is what the note below names.
+        var shown = drivers.Where(d => d.State != AsioDriverState.Failed).ToList();
+        var hidden = drivers.Where(d => d.State == AsioDriverState.Failed)
+                            .Select(d => d.Name)
+                            .ToList();
+
+        if (shown.Count == 0)
+        {
+            // Everything installed was unopenable: one line that says the state and names them.
+            MicListPanel.Children.Add(new TextBlock
+            {
+                Text = $"No usable ASIO driver — {string.Join(", ", hidden)} (cannot be opened; see log)",
+                Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 2),
+            });
+            MicListPanel.Children.Add(new Border { Height = 6 });
+            return;
+        }
+
+        foreach (var driver in shown)
         {
             MicListPanel.Children.Add(AsioDriverHeader(driver));
             if (driver.Ready) MicListPanel.Children.Add(BuildAsioComposer(driver));
+        }
+
+        if (hidden.Count > 0)
+        {
+            MicListPanel.Children.Add(new TextBlock
+            {
+                Text = $"{hidden.Count} driver{(hidden.Count == 1 ? "" : "s")} not shown — "
+                     + $"{string.Join(", ", hidden)} (cannot be opened; see log)",
+                Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 2),
+            });
         }
 
         MicListPanel.Children.Add(new Border { Height = 6 });
@@ -525,6 +857,12 @@ public partial class SettingsWindow : Window
                 : $"{driver.Channels} input{(driver.Channels == 1 ? "" : "s")}",
             AsioDriverState.InUse =>
                 "in use by another application — ASIO is single-client, so close it there to read its channels",
+            // The probe could not open the driver for a reason it can name (missing DLL,
+            // ASE_NotPresent, a 32-bit registration under a 64-bit host…). Show the driver's
+            // own words; never claim a cause the code cannot prove.
+            AsioDriverState.Failed => driver.Detail is { Length: > 0 } failed
+                ? $"could not be opened: {failed}"
+                : "could not be opened — see the log",
             _ => driver.Detail is { Length: > 0 } why ? why : "reports no usable inputs",
         };
 
@@ -1041,17 +1379,27 @@ public partial class SettingsWindow : Window
         // doc comments and the engine both read null as "this output is off".
         // Storing a route - including "None" - is what makes it the user's
         // decision; until then the app falls back to the system default output.
-        _settings.AudioRoutingConfigured = true;
-        _settings.MainOutputDeviceId = SelectedDeviceId(MainOutputBox);
-        _settings.KaraokeAidOutputDeviceId = SelectedDeviceId(KaraokeAidOutputBox);
-        _settings.RecordingOutputDeviceId = SelectedDeviceId(RecordingOutputBox);
-        _settings.SoundboardOutputDeviceId = SelectedDeviceId(SoundboardOutputBox);
-        _settings.MonitorOutputDeviceId = SelectedDeviceId(MonitorOutputBox);
-        RememberDeviceDelay(_settings, _settings.MainOutputDeviceId, MainOutputDelayBox);
-        RememberDeviceDelay(_settings, _settings.KaraokeAidOutputDeviceId, KaraokeAidOutputDelayBox);
-        RememberDeviceDelay(_settings, _settings.RecordingOutputDeviceId, RecordingOutputDelayBox);
-        RememberDeviceDelay(_settings, _settings.SoundboardOutputDeviceId, SoundboardOutputDelayBox);
-        RememberDeviceDelay(_settings, _settings.MonitorOutputDeviceId, MonitorOutputDelayBox);
+        //
+        // A deferred dialog may not have its device lists yet: the combos hold a
+        // placeholder and the mic rows are empty, so writing them would turn every
+        // route into None and drop every saved mic. Leave those to the stored copy.
+        // The same holds after a failed scan: its handler clears the rows and fills
+        // the combos from a list it could not read, so they no longer describe the
+        // devices and must not be written either (see ShowAudioScanFailed).
+        if (!_audioScanPending && !_audioScanFailed)
+        {
+            _settings.AudioRoutingConfigured = true;
+            _settings.MainOutputDeviceId = SelectedDeviceId(MainOutputBox);
+            _settings.KaraokeAidOutputDeviceId = SelectedDeviceId(KaraokeAidOutputBox);
+            _settings.RecordingOutputDeviceId = SelectedDeviceId(RecordingOutputBox);
+            _settings.SoundboardOutputDeviceId = SelectedDeviceId(SoundboardOutputBox);
+            _settings.MonitorOutputDeviceId = SelectedDeviceId(MonitorOutputBox);
+            RememberDeviceDelay(_settings, _settings.MainOutputDeviceId, MainOutputDelayBox);
+            RememberDeviceDelay(_settings, _settings.KaraokeAidOutputDeviceId, KaraokeAidOutputDelayBox);
+            RememberDeviceDelay(_settings, _settings.RecordingOutputDeviceId, RecordingOutputDelayBox);
+            RememberDeviceDelay(_settings, _settings.SoundboardOutputDeviceId, SoundboardOutputDelayBox);
+            RememberDeviceDelay(_settings, _settings.MonitorOutputDeviceId, MonitorOutputDelayBox);
+        }
         _settings.SoundboardFollowsMain = SoundboardFollowsMainCheck.IsChecked == true;
 
         // The virtual ASIO ring lines are edited in the main window's side panel;
@@ -1061,10 +1409,13 @@ public partial class SettingsWindow : Window
         // MicDeviceSettings record, so a save can never resurrect a device the
         // operator unticked. Devices that are not plugged in keep their saved row
         // (rendered as "Saved device (not connected)").
-        _settings.MicDevices = CollectMicDevices();
-        // An explicit choice (including "None") is final: the one-time default
-        // adoption in MainViewModel.InitializeMic must never second-guess it.
-        _settings.MicAutoSelected = true;
+        if (!_audioScanPending && !_audioScanFailed)
+        {
+            _settings.MicDevices = CollectMicDevices();
+            // An explicit choice (including "None") is final: the one-time default
+            // adoption in MainViewModel.InitializeMic must never second-guess it.
+            _settings.MicAutoSelected = true;
+        }
 
         if (int.TryParse(OutputDelayBox.Text, out var outputDelay))
             _settings.OutputDelayMs = Math.Clamp(outputDelay, 0, 2000);

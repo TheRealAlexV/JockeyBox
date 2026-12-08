@@ -41,7 +41,9 @@
                  need a second column definition to push against. The Thumb reports the
                  drag delta and the host clamps and persists it. -->
             <Thumb Grid.Column="1" x:Name="Splitter" Cursor="SizeWE"
-                   DragDelta="OnSplitterDrag" DragCompleted="OnSplitterDragCompleted"
+                   DragStarted="OnSplitterDragStarted"
+                   DragDelta="OnSplitterDrag"
+                   DragCompleted="OnSplitterDragCompleted"
                    AutomationProperties.Name="Resize the docked panel">
                 <Thumb.Template>
                     <ControlTemplate TargetType="Thumb">

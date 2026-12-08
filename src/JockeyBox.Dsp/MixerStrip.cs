@@ -4,7 +4,8 @@ using JockeyBox.Dsp.RnNoise;
 
 /// <summary>
 /// A live channel strip for one capture endpoint: one mono chain of
-/// <see cref="RnNoiseStage"/>, <see cref="HighPassFilter"/>, <see cref="LowPassFilter"/>,
+/// <see cref="GainStage"/>, <see cref="RnNoiseStage"/>, <see cref="HighPassFilter"/>,
+/// <see cref="LowPassFilter"/>,
 /// <see cref="TenBandEq"/>, <see cref="NoiseGate"/>, <see cref="Compressor"/>,
 /// <see cref="DeEsser"/> and an optional <see cref="Limiter"/>.
 /// <para>
@@ -31,6 +32,7 @@ public sealed class MixerStrip : IDisposable
 {
     private readonly double _sampleRate;
 
+    private readonly GainStage _gain;
     private readonly RnNoiseStage _denoise;
     private readonly HighPassFilter _highPass;
     private readonly LowPassFilter _lowPass;
@@ -56,6 +58,7 @@ public sealed class MixerStrip : IDisposable
         // feel immediate. The processors run their own internal smoothers for the rest.
         int rampFrames = Math.Max(1, (int)Math.Round(sampleRate * 0.010));
 
+        _gain = new GainStage(id: $"{id}.gain");
         _highPass = new HighPassFilter(sampleRate, HighPassFilter.TransparentFrequencyHz,
             id: $"{id}.highpass", rampFrames: rampFrames);
         _lowPass = new LowPassFilter(sampleRate, LowPassFilter.TransparentFrequencyHz,
@@ -93,14 +96,67 @@ public sealed class MixerStrip : IDisposable
     /// <summary>The limiter, or null while it has never been switched on.</summary>
     public Limiter? Limiter => _limiter;
 
+    /// <summary>
+    /// Instantaneous gain reduction of every dynamics stage, plus whether the gate is open.
+    /// Read-only: it returns each stage's existing published state and changes no audio state.
+    /// A bypassed (or absent) stage reports 0 dB, because bypass means the stage applied no
+    /// reduction; a bypassed gate reports open. Allocation-free and safe to call from the
+    /// analysis thread while the render thread processes.
+    /// </summary>
+    public StageState ReadStageState()
+    {
+        bool bypassAll = _current.MasterBypass;
+        bool gateActive = !bypassAll && !_gate.Bypass;
+        Limiter? limiter = _limiter;
+        bool limiterActive = !bypassAll && limiter is { Bypass: false };
+
+        return new StageState(
+            gateActive ? _gate.GainReductionDb : 0.0,
+            !bypassAll && !_compressor.Bypass ? _compressor.GainReductionDb : 0.0,
+            !bypassAll && !_deEsser.Bypass ? _deEsser.GainDb : 0.0,
+            limiterActive ? limiter!.GainReductionDb : 0.0,
+            !gateActive || _gate.IsOpen);
+    }
+
+    /// <summary>One read of the dynamics stages, in dB (0 means no reduction).</summary>
+    public readonly struct StageState
+    {
+        public StageState(double gateDb, double compressorDb, double deEsserDb, double limiterDb, bool gateOpen)
+        {
+            GateDb = gateDb;
+            CompressorDb = compressorDb;
+            DeEsserDb = deEsserDb;
+            LimiterDb = limiterDb;
+            GateOpen = gateOpen;
+        }
+
+        /// <summary>Gate gain reduction in dB (0 open, negative closed).</summary>
+        public double GateDb { get; }
+
+        /// <summary>Compressor gain reduction in dB (0 or negative).</summary>
+        public double CompressorDb { get; }
+
+        /// <summary>De-esser high-band gain in dB (0 or negative).</summary>
+        public double DeEsserDb { get; }
+
+        /// <summary>Limiter gain reduction in dB (0 or negative).</summary>
+        public double LimiterDb { get; }
+
+        /// <summary>True while the gate is passing signal (also true when bypassed).</summary>
+        public bool GateOpen { get; }
+    }
+
     /// <summary>Processors in the chain, limiter included only once it exists.</summary>
-    public int ProcessorCount => _limiter is null ? 7 : 8;
+    public int ProcessorCount => _limiter is null ? 8 : 9;
 
     /// <summary>
     /// Latency this strip adds, in frames: the denoiser's 960 while it is active, plus the
     /// limiter's 240 when it is on. The pitch shifter is summed by the interleaved strip.
+    /// <see cref="GainStage"/> is a zero-latency multiplier, so it contributes nothing; the
+    /// term is kept in the ledger so the claim is tied to the stage rather than assumed.
     /// </summary>
     public int LatencyFrames =>
+        _gain.LatencyFrames +
         _denoise.LatencyFrames + (_limiter is not null && !_limiter.Bypass ? _limiter.LatencyFrames : 0);
 
     /// <summary>
@@ -110,7 +166,8 @@ public sealed class MixerStrip : IDisposable
     /// </summary>
     public bool IsPassthrough =>
         _current.MasterBypass ||
-        ((_denoise.Bypass || _denoise.IsNeutral) &&
+        ((_gain.Bypass || _gain.IsNeutral) &&
+         (_denoise.Bypass || _denoise.IsNeutral) &&
          (_highPass.Bypass || _highPass.IsNeutral) &&
          (_lowPass.Bypass || _lowPass.IsNeutral) &&
          (_eq.Bypass || _eq.IsFlat) &&
@@ -139,6 +196,11 @@ public sealed class MixerStrip : IDisposable
     {
         _current = p;
         bool bypassAll = p.MasterBypass;
+
+        _gain.GainDb = p.InputGainDb;
+        // Only master bypass cuts the gain stage. A 0 dB knob must ramp to unity through the
+        // smoother: bypassing it jumps straight from a partially ramped value to 1.0.
+        _gain.Bypass = bypassAll;
 
         _denoise.Apply(p.Noise);
         _denoise.Bypass = bypassAll || p.Noise.IsNeutral;
@@ -197,6 +259,10 @@ public sealed class MixerStrip : IDisposable
     {
         if (IsPassthrough) return;
 
+        // Input trim is the head of the chain, ahead of the denoiser: the operator's gain
+        // rides the raw capture signal the way a console trim would.
+        _gain.Process(samples);
+
         // Denoise first: ahead of the high-pass, the EQ and the gate. See RnNoiseStage's remarks
         // for why this is not placed after the gate.
         _denoise.Process(samples);
@@ -236,6 +302,7 @@ public sealed class MixerStrip : IDisposable
     /// <summary>Clears every filter and envelope state, limiter lookahead included.</summary>
     public void Reset()
     {
+        _gain.Reset();
         _denoise.Reset();
         _highPass.Reset();
         _lowPass.Reset();

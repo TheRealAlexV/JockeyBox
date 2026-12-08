@@ -1,0 +1,26 @@
+materials: C:\Dev\jb-aec-gate\materials
+excerpt: 30.0 s, 48000 Hz mono, bleed = 0.5 x far at 40 ms
+speech-active: 17.6 s of 30.0 s (frames > p95 - 20 dB)
+
+config              st_bass  st_vocal | dt_bass: erle   gain    rms  | dt_vocal: erle   gain    rms  | lone
+------------------  -------  --------  ------------------------------  -------------------------------  ------
+stock                 26.21     24.32 |    3.74   -1.91  -1.04 |    6.72   -6.13  -3.62 |   0.04
+transparent-enr4      20.25     19.80 |    3.31   -1.24  -0.58 |    4.70   -3.24  -1.70 |   0.04
+transparent-enr3      20.93     20.51 |    3.34   -1.30  -0.62 |    4.77   -3.40  -1.80 |   0.04
+transparent-enr2      21.21     23.78 |    3.35   -1.33  -0.64 |    5.01   -3.79  -2.05 |   0.04
+transparent-nodet     26.62     24.32 |    3.58   -1.72  -0.89 |    6.59   -5.99  -3.52 |   0.04
+all-transparent       15.98     15.99 |    2.96   -0.51  -0.13 |    3.33   -0.99  -0.35 |   0.04
+normal-grad2          17.97     22.63 |    3.14   -0.88  -0.39 |    4.38   -2.51  -1.34 |   0.04
+grad2-enr4            21.38     23.49 |    3.43   -1.39  -0.70 |    4.95   -3.53  -1.93 |   0.04
+grad3-enr4            20.82     22.40 |    3.38   -1.32  -0.65 |    4.84   -3.40  -1.83 |   0.04
+grad3-enr2            21.58     24.10 |    3.42   -1.41  -0.70 |    5.13   -3.92  -2.16 |   0.04
+
+pipeline lag (samples): case-1=0, case-2=430, case-3=0, case-4=430, case-5=430
+diagnostic speech-only near, vocal music far (grad2-enr4): sp_gain=-1.27 dB, sp_rms=-0.55 dB
+best by criteria: grad2-enr4  (st 21.38/23.49 dB, speech -1.39/-3.53 dB, lone 0.04 dB)
+
+reps per number: 3
+spread on grad2-enr4: case-1 erle 21.4-21.4, sp 0.0-0.0; case-2 erle 3.4-3.4, sp -1.4--1.4; case-3 erle 23.5-23.5, sp 0.0-0.0; case-4 erle 4.9-4.9, sp -3.5--3.5; case-5 erle -0.0--0.0, sp 0.0-0.0
+
+wavs (20 s excerpts, 48 kHz 16-bit mono): C:\Dev\jb-aec-gate\materials\out
+  case-N-* = grad2-enr4; case-N-stock-output = stock AEC3

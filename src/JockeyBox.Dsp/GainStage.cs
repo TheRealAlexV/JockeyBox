@@ -19,6 +19,10 @@ public sealed class GainStage : IAudioProcessor
 
     public bool Bypass { get; set; }
 
+    /// <summary>True when the ramp has landed on 0 dB, so the stage is a bit-transparent
+    /// multiplier right now (used by the strip's passthrough fast path).</summary>
+    public bool IsNeutral => _gainDb == 0 && _gain.Remaining == 0;
+
     /// <summary>Target gain in dB, clamped to a sane range.</summary>
     public double GainDb
     {

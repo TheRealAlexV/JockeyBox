@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -56,6 +57,7 @@ public sealed class DeckChannel : IDisposable
     private Task _ready = Task.CompletedTask;
 
     private int _loadGeneration;
+    private Task _loadTask = Task.CompletedTask;
     private (string? Primary, string? Karaoke, string? Vocals)? _pendingLoad;
     private (string? Primary, string? Karaoke, string? Vocals)? _lastLoad;
 
@@ -187,6 +189,30 @@ public sealed class DeckChannel : IDisposable
     /// </summary>
     public void SetStemMode(StemKind kind, double rampMs = 0) =>
         _deck?.SetStemMode(kind, rampMs);
+
+    /// <summary>
+    /// Mute the vocals between the given media-time ranges (karaoke empty bars).
+    /// Pass-through to <see cref="DeckSource.SetVocalGate"/>; the list is
+    /// normalised there, on this thread, before the render thread swaps it in.
+    /// </summary>
+    public void SetVocalGate(IReadOnlyList<(TimeSpan Start, TimeSpan End)> mutedRanges)
+    {
+        var deck = _deck;
+        if (deck == null) return;
+
+        int count = mutedRanges?.Count ?? 0;
+        var ranges = new (double StartSec, double EndSec)[count];
+        for (int i = 0; i < count; i++)
+            ranges[i] = (mutedRanges![i].Start.TotalSeconds, mutedRanges[i].End.TotalSeconds);
+        deck.SetVocalGate(ranges);
+    }
+
+    /// <summary>Loop the media region [start, end). Pass-through to <see cref="DeckSource.SetLoop"/>.</summary>
+    public void SetLoop(TimeSpan start, TimeSpan end) =>
+        _deck?.SetLoop(start.TotalSeconds, end.TotalSeconds, true);
+
+    /// <summary>Stop looping; playback carries past the old loop end.</summary>
+    public void ClearLoop() => _deck?.SetLoop(0, 0, false);
 
     /// <summary>
     /// Equal-power crossfader gain for this side of the mix (0..1). Read-only
@@ -326,6 +352,7 @@ public sealed class DeckChannel : IDisposable
     {
         int generation = ++_loadGeneration;
         _fault = null;
+        _loadTask = Task.CompletedTask;
 
         lock (_playGate)
         {
@@ -362,8 +389,21 @@ public sealed class DeckChannel : IDisposable
 
         _lastLoad = (primaryPath, karaokePath, vocalsPath);
 
-        _ = LoadCoreAsync(deck, primaryPath, karaokePath, vocalsPath, generation);
+        _ = _loadTask = LoadCoreAsync(deck, primaryPath, karaokePath, vocalsPath, generation);
         RaiseStateChanged(); // Loading is visible immediately
+    }
+
+    /// <summary>
+    /// Load like <see cref="Load"/>, but complete when the deck has actually been
+    /// handed the new readers (the posted swap has been queued). Callers that
+    /// must install per-track state after the swap — the Studio's vocal gate —
+    /// await this so their next post is guaranteed to land after the swap instead
+    /// of racing the decode.
+    /// </summary>
+    public async Task LoadAsync(string? primaryPath, string? karaokePath, string? vocalsPath = null)
+    {
+        Load(primaryPath, karaokePath, vocalsPath);
+        await _loadTask.ConfigureAwait(true);
     }
 
     /// <summary>

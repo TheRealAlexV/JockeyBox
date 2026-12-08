@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="clr-namespace:JockeyBox.Views"
+             xmlns:shell="clr-namespace:JockeyBox.Views.Shell"
              Unloaded="OnViewUnloaded"
              DataContextChanged="OnViewDataContextChanged"
              Background="Transparent">
@@ -225,32 +226,9 @@
             <Setter Property="Padding" Value="7,5"/>
         </Style>
 
-        <!-- Real column splitter between the rail and the table. -->
-        <Style x:Key="PaneSplitter" TargetType="GridSplitter">
-            <Setter Property="Width" Value="8"/>
-            <Setter Property="HorizontalAlignment" Value="Stretch"/>
-            <Setter Property="VerticalAlignment" Value="Stretch"/>
-            <Setter Property="ResizeDirection" Value="Columns"/>
-            <Setter Property="ResizeBehavior" Value="PreviousAndNext"/>
-            <Setter Property="Cursor" Value="SizeWE"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="GridSplitter">
-                        <Border Background="Transparent">
-                            <Border x:Name="grip" Width="2" Height="26" CornerRadius="1"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    Background="{StaticResource BorderBrush}"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="grip" Property="Background" Value="{StaticResource AccentABrush}"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+        <!-- Column splitter between the rail and the table lives in the grid below,
+             as a shell:ShellSplitter. A GridSplitter cannot grow an Auto column: the
+             Auto re-measures to content every pass, so the drag was a no-op. -->
         </ResourceDictionary>
     </UserControl.Resources>
 
@@ -288,17 +266,32 @@
 
         <!-- ================= Two panes ================= -->
         <!-- Rail beside the table normally; rail on top when the pane is too narrow
-             for both. Below ~560 the table's own column floor (346 px in
-             TrackRows.xaml) plus a rail with a readable playlist name leaves no
-             room for a second pane, and squeezing produced clipped headers. -->
+             for both. Below ~600 the table's own column floor (346 px in
+             TrackRows.xaml) plus the 240 px readable rail and the 12 px seam leave no
+             room for a second pane, and squeezing produced clipped headers. 600 is
+             240 + 12 + 346 rounded up. -->
         <Grid Grid.Row="1" x:Name="SpotifyPanes">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" MinWidth="150"/>
-                <ColumnDefinition Width="8"/>
+                <!-- A pixel rail, not Auto: an Auto column re-measures to its content
+                     on every pass, so a splitter can never grow it. 240 fits a full
+                     playlist name; ShellSplitter derives the ceiling from the table's
+                     346 px, so the rail can never crush the track list. -->
+                <ColumnDefinition x:Name="PlaylistColumn" Width="240" MinWidth="150"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
+                <!-- Folded: the playlist band's own pixel height, dragged by the row
+                     seam under it. 80 is the height the folded rail had before the
+                     seam existed, so a fresh install looks unchanged. Wide: inert -
+                     both cards span all three rows, so the rows only matter once the
+                     rail sits on top. Not Auto: an Auto band would let the playlist
+                     list demand the whole pane and leave the table no row at all. -->
+                <RowDefinition x:Name="PlaylistBandRow" Height="80"/>
+                <!-- Folded: the row seam's 12 px band, the same bar thickness the
+                     rest of the shell draws. Wide: nothing to drag, so it is hidden
+                     and the row costs no visible space (the cards span it). -->
+                <RowDefinition x:Name="PlaylistSeamRow" Height="12"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
@@ -307,19 +300,16 @@
                 <Border.Style>
                     <Style TargetType="Border" BasedOn="{StaticResource PaneCard}">
                         <Setter Property="Grid.Row" Value="0"/>
-                        <Setter Property="Grid.RowSpan" Value="2"/>
-                        <Setter Property="MaxWidth" Value="200"/>
+                        <Setter Property="Grid.RowSpan" Value="3"/>
                         <Style.Triggers>
                             <!-- Narrow: rail becomes a short strip above the table
-                                 rather than a 200 px column eating two thirds of a
+                                 rather than a 240 px column eating two thirds of a
                                  330 px pane. -->
-                            <DataTrigger Binding="{Binding ActualWidth, ElementName=SpotifyPanes, Converter={StaticResource HeightBelow}, ConverterParameter=560}"
+                            <DataTrigger Binding="{Binding ActualWidth, ElementName=SpotifyPanes, Converter={StaticResource HeightBelow}, ConverterParameter=600}"
                                          Value="True">
                                 <Setter Property="Grid.ColumnSpan" Value="3"/>
                                 <Setter Property="Grid.RowSpan" Value="1"/>
-                                <Setter Property="Height" Value="80"/>
                                 <Setter Property="MaxWidth" Value="100000"/>
-                                <Setter Property="Margin" Value="0,0,0,6"/>
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
@@ -396,8 +386,46 @@
                 </Grid>
             </Border>
 
-            <GridSplitter Grid.Column="1" Style="{StaticResource PaneSplitter}"
-                          ToolTip="Drag to resize the playlist rail"/>
+            <!-- The seam between the rail and the table. ShellSplitter, not a
+                 GridSplitter: BindColumn makes the rail a persisted pixel width and
+                 derives its ceiling from the table's 346 px floor, so widening the
+                 rail can never crush the track list. Collapsed when the pane folds. -->
+            <shell:ShellSplitter x:Name="PlaylistSeam" Grid.Column="1"
+                                 Grid.RowSpan="3"
+                                 VerticalAlignment="Stretch">
+                <shell:ShellSplitter.Style>
+                    <Style TargetType="shell:ShellSplitter">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ActualWidth, ElementName=SpotifyPanes, Converter={StaticResource HeightBelow}, ConverterParameter=600}"
+                                         Value="True">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </shell:ShellSplitter.Style>
+            </shell:ShellSplitter>
+
+            <!-- The seam between the folded rail and the table. Same control as
+                 the column seam above, a row instead of a column: BindRow pins
+                 PlaylistBandRow to a pixel height and derives its ceiling from
+                 the pane's height minus the table's 136 px floor, so dragging
+                 can never push the column headers or the "+ New" strip off the
+                 bottom. Hidden while the pane is wide - there the column seam
+                 does the resizing. -->
+            <shell:ShellSplitter x:Name="PlaylistHeightSeam" Grid.Row="1"
+                                 Grid.ColumnSpan="3">
+                <shell:ShellSplitter.Style>
+                    <Style TargetType="shell:ShellSplitter">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ActualWidth, ElementName=SpotifyPanes, Converter={StaticResource HeightBelow}, ConverterParameter=600}"
+                                         Value="True">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </shell:ShellSplitter.Style>
+            </shell:ShellSplitter>
 
             <!-- Track table. x:Name is the height probe for the fold below: the
                  card is stretched by its star row, so its ActualHeight is the
@@ -406,17 +434,17 @@
                 <Border.Style>
                     <Style TargetType="Border" BasedOn="{StaticResource PaneCard}">
                         <Setter Property="Grid.Row" Value="0"/>
-                        <Setter Property="Grid.RowSpan" Value="2"/>
+                        <Setter Property="Grid.RowSpan" Value="3"/>
                         <Setter Property="Grid.Column" Value="2"/>
                         <Style.Triggers>
                             <!-- Narrow: the table takes the whole width under the
                                  rail strip, so its columns keep their floor instead
                                  of being compressed into clipped headers. -->
-                            <DataTrigger Binding="{Binding ActualWidth, ElementName=SpotifyPanes, Converter={StaticResource HeightBelow}, ConverterParameter=560}"
+                            <DataTrigger Binding="{Binding ActualWidth, ElementName=SpotifyPanes, Converter={StaticResource HeightBelow}, ConverterParameter=600}"
                                          Value="True">
                                 <Setter Property="Grid.Column" Value="0"/>
                                 <Setter Property="Grid.ColumnSpan" Value="3"/>
-                                <Setter Property="Grid.Row" Value="1"/>
+                                <Setter Property="Grid.Row" Value="2"/>
                                 <Setter Property="Grid.RowSpan" Value="1"/>
                             </DataTrigger>
                         </Style.Triggers>

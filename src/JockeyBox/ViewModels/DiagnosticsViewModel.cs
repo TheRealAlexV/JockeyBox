@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Dsp;
+using JockeyBox.Dsp.Analysis;
 using JockeyBox.Selftest;
 using JockeyBox.Settings;
 using JockeyBox.Tools;
@@ -29,8 +30,8 @@ namespace JockeyBox.ViewModels;
 /// <c>mixer-settings.json</c> the mixer loads, and only re-read when the file's timestamp
 /// moves.</para>
 ///
-/// <para><b>What it cannot say.</b> No <see cref="ControlRegistry"/> instance is constructed
-/// in this process, so the window reports that as current state rather than as zeros.</para>
+/// <para><b>What it can say.</b> The strip parameter catalogue is a static table, so the
+/// window reports its real size rather than a placeholder.</para>
 /// </summary>
 public sealed class DiagnosticsViewModel : NotifyBase
 {
@@ -112,14 +113,34 @@ public sealed class DiagnosticsViewModel : NotifyBase
     /// </summary>
     public ObservableCollection<MicRow> Mics { get; } = new();
 
+    private string _analysisEmptyState = "";
+
+    /// <summary>
+    /// Non-empty only when no strip is attached. It says measurement is unavailable rather
+    /// than letting the analysis fields read as measured zeros.
+    /// </summary>
+    public string AnalysisEmptyState
+    {
+        get => _analysisEmptyState;
+        private set => Set(ref _analysisEmptyState, value);
+    }
+
+    /// <summary>The honest sentence for a strip count; empty when something is measured.</summary>
+    internal static string EmptyStateFor(int stripCount) => stripCount == 0
+        ? "No microphone strips attached; nothing is being measured."
+        : "";
+
     private string _latencyEntries = "";
     public string LatencyEntries { get => _latencyEntries; private set => Set(ref _latencyEntries, value); }
 
     private string _mixLatency = "";
     public string MixLatency { get => _mixLatency; private set => Set(ref _mixLatency, value); }
 
-    /// <summary>Current state, not a promise about the future: nothing builds one yet.</summary>
-    public string ControlRegistry => "no instance";
+    /// <summary>
+    /// The strip parameter catalogue the router advertises and the guarded write path resolves.
+    /// A real count, not a placeholder: a registered control is one a client can read and write.
+    /// </summary>
+    public string ControlRegistry => $"{StripCatalogue.All.Count} parameters";
 
     private string _mixerEnabled = "";
     public string MixerEnabled { get => _mixerEnabled; private set => Set(ref _mixerEnabled, value); }
@@ -155,6 +176,8 @@ public sealed class DiagnosticsViewModel : NotifyBase
             foreach (var strip in strips) Mics.Add(new MicRow(strip.DeviceId));
         }
 
+        AnalysisEmptyState = EmptyStateFor(strips.Count);
+
         int maxChain = 0;
         foreach (var strip in strips) maxChain = Math.Max(maxChain, strip.ChainLatencyFrames);
 
@@ -171,7 +194,7 @@ public sealed class DiagnosticsViewModel : NotifyBase
             string id = strip.DeviceId ?? "";
             bool stored = _stored.TryGetValue(id, out var parameters);
             Mics[i].Update(strip, stored ? parameters : StripParameters.Neutral, stored,
-                maxChain - strip.ChainLatencyFrames, _probe);
+                maxChain - strip.ChainLatencyFrames, _probe, _engine.Mics.Coach.SnapshotFor(id));
         }
     }
 
@@ -235,9 +258,30 @@ public sealed class DiagnosticsViewModel : NotifyBase
         private string _pad = "";
         public string Pad { get => _pad; private set => Set(ref _pad, value); }
 
+        private string _momentaryLufs = "n/a";
+        /// <summary>400 ms momentary loudness, or "n/a" when not measured.</summary>
+        public string MomentaryLufs { get => _momentaryLufs; private set => Set(ref _momentaryLufs, value); }
+
+        private string _shortTermLufs = "n/a";
+        /// <summary>3 s short-term loudness, or "n/a" when not measured.</summary>
+        public string ShortTermLufs { get => _shortTermLufs; private set => Set(ref _shortTermLufs, value); }
+
+        private string _truePeak = "n/a";
+        /// <summary>True peak, or "n/a" when not measured.</summary>
+        public string TruePeak { get => _truePeak; private set => Set(ref _truePeak, value); }
+
+        private string _noiseFloor = "n/a";
+        /// <summary>Noise-floor estimate, or "n/a" until 5 s of history exists.</summary>
+        public string NoiseFloor { get => _noiseFloor; private set => Set(ref _noiseFloor, value); }
+
+        private string _crestFactor = "n/a";
+        /// <summary>Per-block crest factor, or "n/a" when not measured.</summary>
+        public string CrestFactor { get => _crestFactor; private set => Set(ref _crestFactor, value); }
+
         public void Update(MicStrip strip, StripParameters parameters, bool stored, int padFrames,
-            InterleavedMixerStrip probe)
+            InterleavedMixerStrip probe, AnalysisSnapshot? analysis)
         {
+            ApplyAnalysis(analysis);
             Name = string.IsNullOrWhiteSpace(strip.DeviceName) ? "(unnamed)" : strip.DeviceName;
             Bypass = !stored ? "neutral" : parameters.MasterBypass ? "yes" : "no";
 
@@ -247,6 +291,31 @@ public sealed class DiagnosticsViewModel : NotifyBase
             Chain = strip.LatencyClamped ? chainText + " (clamped)" : chainText;
             Pad = padFrames.ToString(CultureInfo.InvariantCulture);
         }
+
+        /// <summary>
+        /// Renders one strip's analysis. A missing or not-yet-measured value reads "n/a"; it
+        /// never falls back to 0, which would look like a real measurement.
+        /// </summary>
+        internal void ApplyAnalysis(AnalysisSnapshot? analysis)
+        {
+            if (analysis is not { } snapshot)
+            {
+                MomentaryLufs = "n/a";
+                ShortTermLufs = "n/a";
+                TruePeak = "n/a";
+                NoiseFloor = "n/a";
+                CrestFactor = "n/a";
+                return;
+            }
+
+            MomentaryLufs = Format(snapshot.MomentaryLufs, "LUFS");
+            ShortTermLufs = Format(snapshot.ShortTermLufs, "LUFS");
+            TruePeak = Format(snapshot.TruePeakDbtp, "dBTP");
+            NoiseFloor = snapshot.NoiseFloorKnown ? Format(snapshot.NoiseFloorDbfs, "dBFS") : "n/a";
+            CrestFactor = Format(snapshot.CrestFactorDb, "dB");
+        }
+
+        private static string Format(double value, string unit) => LoudnessFormat.WithUnit(value, unit);
     }
 
     /// <summary>One render bus: where it goes and how hot it is this block.</summary>

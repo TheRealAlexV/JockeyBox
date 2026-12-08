@@ -119,6 +119,14 @@ public sealed class TrackMetadata
     /// </summary>
     public List<LyricLineEdit> LyricEdits { get; set; } = new();
 
+    /// <summary>
+    /// Operator resizes of a lyric line's <b>timing</b> (not its text), ordered by
+    /// <see cref="LyricLineTiming.TimeMs"/>. A line's end is the next line's start,
+    /// so a drag is stored as the line's own start plus the end the operator wants;
+    /// the Studio is the only writer, and <c>LyricLineSpans.Apply</c> is the reader.
+    /// </summary>
+    public List<LyricLineTiming> LyricLineTimings { get; set; } = new();
+
     /// <summary>When the record was last written (UTC).</summary>
     public DateTime UpdatedUtc { get; set; }
 
@@ -135,6 +143,7 @@ public sealed class TrackMetadata
         LyricsFollowMode = LyricsFollowMode,
         Sections = new List<LyricOffsetSection>(Sections),
         LyricEdits = new List<LyricLineEdit>(LyricEdits),
+        LyricLineTimings = new List<LyricLineTiming>(LyricLineTimings),
         UpdatedUtc = UpdatedUtc,
     };
 }
@@ -563,6 +572,68 @@ public sealed class TrackMetadataStore : IDisposable
                 ? record.LyricEdits.ToArray()
                 : Array.Empty<LyricLineEdit>();
         }
+    }
+
+    /// <summary>
+    /// Replace the operator's line-timing resizes for a track; null/empty clears
+    /// them. Same contract as <see cref="SetLyricEdits"/>: sorted by start,
+    /// compared by value, and never touched by the lyrics cache.
+    /// </summary>
+    public void SetLyricLineTimings(string? key, IEnumerable<LyricLineTiming>? timings)
+    {
+        var normalized = NormalizeKey(key);
+        if (normalized.Length == 0) return;
+
+        var next = NormalizeTimings(timings);
+
+        lock (_gate)
+        {
+            var record = EnsureLocked(normalized);
+            if (SameTimings(record.LyricLineTimings, next)) return;
+            record.LyricLineTimings = next;
+            record.UpdatedUtc = DateTime.UtcNow;
+            _dirty = true;
+        }
+
+        ScheduleSave();
+        RaiseChanged(normalized, TrackMetadataChange.Property);
+    }
+
+    /// <summary>Operator line-timing resizes for a track, sorted by start; empty when none. A copy.</summary>
+    public IReadOnlyList<LyricLineTiming> GetLyricLineTimings(string? key)
+    {
+        var normalized = NormalizeKey(key);
+        if (normalized.Length == 0) return Array.Empty<LyricLineTiming>();
+
+        lock (_gate)
+        {
+            return _tracks.TryGetValue(normalized, out var record) && record.LyricLineTimings.Count > 0
+                ? record.LyricLineTimings.ToArray()
+                : Array.Empty<LyricLineTiming>();
+        }
+    }
+
+    private static List<LyricLineTiming> NormalizeTimings(IEnumerable<LyricLineTiming>? timings)
+    {
+        if (timings is null) return new List<LyricLineTiming>();
+
+        return timings
+            .Where(t => t is not null && t.EndMs > t.TimeMs && t.TimeMs >= 0)
+            .GroupBy(t => t.TimeMs)
+            .Select(g => g.Last())
+            .OrderBy(t => t.TimeMs)
+            .ToList();
+    }
+
+    private static bool SameTimings(List<LyricLineTiming> a, List<LyricLineTiming> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i].TimeMs != b[i].TimeMs || a[i].EndMs != b[i].EndMs) return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -1142,6 +1213,7 @@ public sealed class TrackMetadataStore : IDisposable
                     // A missing array (older file) deserialises to null here and
                     // becomes an empty list, so those files keep loading.
                     LyricEdits = NormalizeEdits(raw.LyricEdits),
+                    LyricLineTimings = NormalizeTimings(raw.LyricLineTimings),
                     Sections = new List<LyricOffsetSection>(),
                     UpdatedUtc = raw.UpdatedUtc,
                 };

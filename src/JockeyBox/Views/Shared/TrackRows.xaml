@@ -74,18 +74,24 @@
             Height="26">
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="76"/>
+                <ColumnDefinition Width="*" MinWidth="48"/>
                 <!-- Artist is the column that gives way: at 1518 the browser has
                      664 px and this sits at its 150 px natural width; at 1040 it
                      has 382 px for six columns, so Artist shrinks to 60 and the
                      Icons column stays on screen. Nothing to the right of it can
                      scroll (the tree disables horizontal scrolling), so an
                      overflowed badge strip is unreachable, not merely tight. -->
-                <ColumnDefinition Width="0.5*" MinWidth="60" MaxWidth="150"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="58"/>
-                <ColumnDefinition Width="60"/>
+                <ColumnDefinition Width="0.5*" MinWidth="36" MaxWidth="150"/>
+                <!-- Fixed caps, proportional below them: the four numeric columns
+                     hold 46 / 46 / 58 / 60 whenever the browser has room for them,
+                     and shrink together when it does not, so no cell is ever laid
+                     out wider than the space it is drawn in. A cell drawn narrower
+                     than its text ellipsises; one laid out wider than the viewport
+                     is cut mid-word, which is the defect these weights remove. -->
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.276*" MaxWidth="58" MinWidth="0"/>
+                <ColumnDefinition Width="0.286*" MaxWidth="60" MinWidth="0"/>
             </Grid.ColumnDefinitions>
             <TextBlock Grid.Column="0" Text="Track name" Style="{StaticResource TrackColumnHeader}"/>
             <TextBlock Grid.Column="1" Text="Artist" Style="{StaticResource TrackColumnHeader}"/>
@@ -118,18 +124,24 @@
                               ItemsSource="{Binding Children}">
         <Grid Style="{StaticResource TrackRowGrid}">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="76"/>
+                <ColumnDefinition Width="*" MinWidth="48"/>
                 <!-- Artist is the column that gives way: at 1518 the browser has
                      664 px and this sits at its 150 px natural width; at 1040 it
                      has 382 px for six columns, so Artist shrinks to 60 and the
                      Icons column stays on screen. Nothing to the right of it can
                      scroll (the tree disables horizontal scrolling), so an
                      overflowed badge strip is unreachable, not merely tight. -->
-                <ColumnDefinition Width="0.5*" MinWidth="60" MaxWidth="150"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="58"/>
-                <ColumnDefinition Width="60"/>
+                <ColumnDefinition Width="0.5*" MinWidth="36" MaxWidth="150"/>
+                <!-- Fixed caps, proportional below them: the four numeric columns
+                     hold 46 / 46 / 58 / 60 whenever the browser has room for them,
+                     and shrink together when it does not, so no cell is ever laid
+                     out wider than the space it is drawn in. A cell drawn narrower
+                     than its text ellipsises; one laid out wider than the viewport
+                     is cut mid-word, which is the defect these weights remove. -->
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.276*" MaxWidth="58" MinWidth="0"/>
+                <ColumnDefinition Width="0.286*" MaxWidth="60" MinWidth="0"/>
             </Grid.ColumnDefinitions>
 
             <TextBlock Grid.Column="0" Style="{StaticResource TrackTitle}"
@@ -173,10 +185,16 @@
                     </Style>
                 </Grid.Style>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="46"/>
-                    <ColumnDefinition Width="46"/>
-                    <ColumnDefinition Width="58"/>
-                    <ColumnDefinition Width="60"/>
+                    <!-- Fixed caps, proportional below them: the four numeric columns
+                         hold 46 / 46 / 58 / 60 whenever the browser has room for them,
+                         and shrink together when it does not, so no cell is ever laid
+                         out wider than the space it is drawn in. A cell drawn narrower
+                         than its text ellipsises; one laid out wider than the viewport
+                         is cut mid-word, which is the defect these weights remove. -->
+                    <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                    <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                    <ColumnDefinition Width="0.276*" MaxWidth="58" MinWidth="0"/>
+                    <ColumnDefinition Width="0.286*" MaxWidth="60" MinWidth="0"/>
                 </Grid.ColumnDefinitions>
 
                 <TextBlock Grid.Column="0" Style="{StaticResource TrackCellNum}"
@@ -255,18 +273,24 @@
     <DataTemplate x:Key="RemoteTrackRow">
         <Grid Style="{StaticResource TrackRowGrid}">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="76"/>
+                <ColumnDefinition Width="*" MinWidth="48"/>
                 <!-- Artist is the column that gives way: at 1518 the browser has
                      664 px and this sits at its 150 px natural width; at 1040 it
                      has 382 px for six columns, so Artist shrinks to 60 and the
                      Icons column stays on screen. Nothing to the right of it can
                      scroll (the tree disables horizontal scrolling), so an
                      overflowed badge strip is unreachable, not merely tight. -->
-                <ColumnDefinition Width="0.5*" MinWidth="60" MaxWidth="150"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="58"/>
-                <ColumnDefinition Width="60"/>
+                <ColumnDefinition Width="0.5*" MinWidth="36" MaxWidth="150"/>
+                <!-- Fixed caps, proportional below them: the four numeric columns
+                     hold 46 / 46 / 58 / 60 whenever the browser has room for them,
+                     and shrink together when it does not, so no cell is ever laid
+                     out wider than the space it is drawn in. A cell drawn narrower
+                     than its text ellipsises; one laid out wider than the viewport
+                     is cut mid-word, which is the defect these weights remove. -->
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.276*" MaxWidth="58" MinWidth="0"/>
+                <ColumnDefinition Width="0.286*" MaxWidth="60" MinWidth="0"/>
             </Grid.ColumnDefinitions>
 
             <TextBlock Grid.Column="0" Style="{StaticResource TrackTitle}"
@@ -325,18 +349,24 @@
     <DataTemplate x:Key="YouTubeResultRow">
         <Grid Style="{StaticResource TrackRowGrid}">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="76"/>
+                <ColumnDefinition Width="*" MinWidth="48"/>
                 <!-- Artist is the column that gives way: at 1518 the browser has
                      664 px and this sits at its 150 px natural width; at 1040 it
                      has 382 px for six columns, so Artist shrinks to 60 and the
                      Icons column stays on screen. Nothing to the right of it can
                      scroll (the tree disables horizontal scrolling), so an
                      overflowed badge strip is unreachable, not merely tight. -->
-                <ColumnDefinition Width="0.5*" MinWidth="60" MaxWidth="150"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="46"/>
-                <ColumnDefinition Width="58"/>
-                <ColumnDefinition Width="60"/>
+                <ColumnDefinition Width="0.5*" MinWidth="36" MaxWidth="150"/>
+                <!-- Fixed caps, proportional below them: the four numeric columns
+                     hold 46 / 46 / 58 / 60 whenever the browser has room for them,
+                     and shrink together when it does not, so no cell is ever laid
+                     out wider than the space it is drawn in. A cell drawn narrower
+                     than its text ellipsises; one laid out wider than the viewport
+                     is cut mid-word, which is the defect these weights remove. -->
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.276*" MaxWidth="58" MinWidth="0"/>
+                <ColumnDefinition Width="0.286*" MaxWidth="60" MinWidth="0"/>
             </Grid.ColumnDefinitions>
 
             <TextBlock Grid.Column="0" Style="{StaticResource TrackTitle}"

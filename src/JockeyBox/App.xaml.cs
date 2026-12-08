@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
+using JockeyBox.Audio.Endpoints;
 using JockeyBox.Diagnostics;
 using JockeyBox.Selftest;
 using Velopack;
@@ -26,6 +28,29 @@ public partial class App : Application
     /// of just naming the exception.
     /// </summary>
     private static string _startupStage = "application constructor";
+
+    /// <summary>
+    /// The stylus switch, set before WPF exists.
+    ///
+    /// <para><b>Why here and not the first line of Main.</b> This SDK generates
+    /// the entry point itself into <c>App.g.cs</c> and does not honour
+    /// <c>DISABLE_XAML_GENERATED_MAIN</c> (PresentationBuildTasks 8.0.29 has no
+    /// such switch), so a source <c>Main</c> cannot coexist with it. A module
+    /// initializer runs earlier than <c>Main</c> anyway: before any WPF static
+    /// initializer, <see cref="Application"/> or window exists.</para>
+    ///
+    /// <para><b>Why at all.</b> The app uses no pen, touch or ink, yet WPF starts
+    /// its pen/WISP worker thread and crashes on it
+    /// (<c>Penimc.CheckedUnlockWispObjectFromGit</c> →
+    /// <c>UnlockWispManager</c> → <c>PenThreadWorker.ThreadProc</c>) seconds after
+    /// a secondary window opens or closes. The same switch is in
+    /// <c>runtimeconfig.json</c>, which the host reads before <c>Main</c>; this
+    /// is the belt-and-braces copy for the ordering inside the process.</para>
+    /// </summary>
+    [ModuleInitializer]
+    internal static void DisableStylusStack() =>
+        AppContext.SetSwitch(
+            "Switch.System.Windows.Input.Stylus.DisableStylusAndTouchSupport", true);
 
     /// <summary>
     /// Proof hook, and nothing else: <c>JOCKEYBOX_FAIL_STARTUP=early|late</c>
@@ -54,6 +79,15 @@ public partial class App : Application
             Tools.Log.Open();
             Tools.Log.Info(
                 $"startup: app constructed (pid {Environment.ProcessId}, home {Tools.AppPaths.Home})");
+
+            // Tablet.TabletDevices is deliberately NOT read: enumerating it starts
+            // the very tablet/stylus stack the switch above exists to stop, which
+            // would undo the fix just to measure it. The switch state is the
+            // verifiable fact.
+            bool stylusOff = AppContext.TryGetSwitch(
+                "Switch.System.Windows.Input.Stylus.DisableStylusAndTouchSupport", out bool stylusSwitch) &&
+                stylusSwitch;
+            Tools.Log.Info($"stylus: disabled={stylusOff} tabletDevices=unread");
         }
 
         // Any thread, any stage: the last line before the process goes down.
@@ -68,6 +102,11 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Belt-and-braces: if any exit path skips OnExit, still give the ASIO drivers back before
+        // the process dies. Bounded, and the owner thread is a background thread either way.
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            AsioDriverRegistry.Shared.Shutdown(TimeSpan.FromMilliseconds(1500));
+
         _startupStage = "Velopack hooks";
 
         // Velopack installer/updater lifecycle hooks (no-op when run portable).
@@ -476,6 +515,28 @@ public partial class App : Application
         catch (Exception ex)
         {
             Tools.Log.Warn($"shutdown: database checkpoint failed ({ex.Message})");
+        }
+
+        // Audio teardown, in order: stop the render thread if the window close path did not,
+        // drain strips the render queue still held, then let the ASIO owner stop and dispose
+        // every driver it still owns and join. All bounded: a hung driver must not keep the
+        // process alive.
+        try
+        {
+            if (MainWindow is JockeyBox.Views.MainWindow window) window.ShutdownAudioGraph();
+        }
+        catch (Exception ex)
+        {
+            Tools.Log.Warn($"shutdown: audio graph teardown failed ({ex.Message})");
+        }
+
+        try
+        {
+            AsioDriverRegistry.Shared.Shutdown(TimeSpan.FromSeconds(3));
+        }
+        catch (Exception ex)
+        {
+            Tools.Log.Warn($"shutdown: ASIO owner teardown failed ({ex.Message})");
         }
 
         base.OnExit(e);

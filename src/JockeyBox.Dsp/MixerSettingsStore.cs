@@ -172,7 +172,8 @@ public sealed class MixerSettingsStore
             Reverb: dto.Reverb?.ToParameters(neutral.Reverb) ?? neutral.Reverb,
             PitchShift: dto.PitchShift?.ToParameters(neutral.PitchShift) ?? neutral.PitchShift,
             Noise: dto.Denoise?.ToParameters(neutral.Noise) ?? neutral.Noise,
-            MasterBypass: dto.Bypass ?? false).Clamp();
+            MasterBypass: dto.Bypass ?? false,
+            InputGainDb: dto.InputGainDb ?? neutral.InputGainDb).Clamp();
     }
 
     /// <summary>Ten band gains in ISO centre order; a short array pads with flat, extra entries drop.</summary>
@@ -207,6 +208,7 @@ public sealed class MixerSettingsStore
         public PitchShiftDto? PitchShift { get; set; }
         public DenoiseDto? Denoise { get; set; }
         public bool? Bypass { get; set; }
+        public double? InputGainDb { get; set; }
 
         public static DeviceDto From(StripParameters strip) => new()
         {
@@ -227,6 +229,7 @@ public sealed class MixerSettingsStore
             PitchShift = PitchShiftDto.From(strip.PitchShift),
             Denoise = DenoiseDto.From(strip.Noise),
             Bypass = strip.MasterBypass,
+            InputGainDb = strip.InputGainDb,
         };
     }
 

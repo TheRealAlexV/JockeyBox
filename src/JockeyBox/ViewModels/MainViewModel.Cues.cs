@@ -63,7 +63,7 @@ public partial class CueBankViewModel : ObservableObject
         for (int slot = 1; slot <= HotCueRepository.SlotCount; slot++)
             Slots.Add(new CueSlotViewModel(slot));
 
-        QuickCue = new CueSlotViewModel(CueSlotViewModel.QuickSlot);
+        QuickCue = new CueSlotViewModel(CueSlotViewModel.QuickSlot, showFullName: true);
 
         foreach (var pad in Slots) Pads.Add(pad);
         Pads.Add(QuickCue);

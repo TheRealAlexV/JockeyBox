@@ -1,0 +1,37 @@
+dll: C:\Dev\jb-aec-gate\bin\Release\net8.0\jbaec.dll (1549392 bytes)
+cold load: 582.4 ms
+
+config                        st20     st60    st120      dt60      lone   verdict
+-------------------------  -------  -------  -------  --------  --------  -------
+baseline                     21.51    21.48    21.52      9.10     -0.01  fail
+dned-enr2                    21.56    21.53    21.52      7.89     -0.01  fail
+dned-enr4                    21.56    21.53    21.52      7.85     -0.01  fail
+dned-enr2-snr10              21.56    21.53    21.52      7.87     -0.01  fail
+dned-enr4-snr0               21.56    21.53    21.52      7.82     -0.01  fail
+dned-fast                    21.56    21.53    21.52      7.74     -0.01  fail
+nearend-transparent          21.56    21.53    21.52      3.13     -0.01  PASS
+nearend-hf                   21.56    21.53    21.52      3.34     -0.01  PASS
+normal-lean                  21.56    21.53    21.52      7.63     -0.01  fail
+hf-off                       21.56    21.53    21.52      9.10     -0.01  fail
+combo-nearend-hf             21.56    21.53    21.52      3.34     -0.01  PASS
+combo-ep                     21.56    21.53    21.52      3.84     -0.01  PASS
+grad1-lf15                   21.56    21.53    21.52      6.35     -0.01  fail
+grad2-lf2                    21.56    21.53    21.52      5.16     -0.01  PASS
+grad3-lf4                    21.56    21.53    21.52      4.15     -0.01  PASS
+transparent-nodet            21.56    21.53    21.52      5.44     -0.01  PASS
+pre-echo-off                 21.56    21.53    21.52      9.10     -0.01  fail
+ep-len-only                  21.56    21.53    21.52     10.29     -0.01  fail
+ep-onset-only                21.56    21.53    21.52      9.10     -0.01  fail
+ns-high                      39.55    39.43    39.37     22.37     -3.16  fail
+hpf-off                      21.56    21.53    21.52      9.10     -0.01  fail
+
+gate check (best config: nearend-transparent)
+check                        value        threshold    result
+---------------------------  -----------  -----------  ------
+ERLE 60ms single-talk           21.53 dB  >= 20 dB     PASS
+ERLE 60ms double-talk            3.13 dB  <=  6 dB     PASS
+lone talker level change        -0.01 dB  |x| <= 1 dB  PASS
+frame count                      1000 / 1000      == in       PASS
+cold DLL load                   582.4 ms  < 1000 ms    PASS
+
+VERDICT: PASS

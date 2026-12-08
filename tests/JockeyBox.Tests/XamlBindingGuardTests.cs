@@ -37,9 +37,10 @@ public sealed class XamlBindingGuardTests
         ["MainWindow.xaml"] = typeof(MainViewModel),
         ["LibraryPanel.xaml"] = typeof(MainViewModel),
         ["LyricsPanel.xaml"] = typeof(MainViewModel),
-        // The mixer's four pages bind the same view model; its console commands hang
-        // off the panel itself so the popped-out host resolves them too.
+        // The mixer's pages bind the same view model; the console's commands hang
+        // off its own panel (ActivityPanel) so the popped-out host resolves them too.
         ["MixerPanel.xaml"] = typeof(MainViewModel),
+        ["ActivityPanel.xaml"] = typeof(MainViewModel),
         // The four former flyout sections: routing devices, the selected strip's
         // stages, the virtual ASIO lines and the device choices. All four bind the
         // console's view model, which is what the dock hands them by inheritance.
@@ -49,6 +50,10 @@ public sealed class XamlBindingGuardTests
         ["DevicesPanel.xaml"] = typeof(MainViewModel),
         ["SpotifyView.xaml"] = typeof(SpotifyViewModel),
         ["YouTubeView.xaml"] = typeof(YouTubeViewModel),
+
+        // The Mic Coach card is its own control so it can be measured without the whole
+        // mixer; its context is the card view model, not the window's.
+        ["CoachCard.xaml"] = typeof(CoachCardViewModel),
 
         // Views with a context of their own.
         ["PreviewBar.xaml"] = typeof(PreviewBarViewModel),
@@ -63,6 +68,11 @@ public sealed class XamlBindingGuardTests
         ["DockPanelHost.xaml"] = null,
         ["PanelWindow.xaml"] = typeof(MainViewModel),
 
+        // The seams: each is a Thumb and a template. It binds nothing - its row or
+        // column and its seam name are handed to it in code - so a new binding in it
+        // must still be declared here before the walk will check it.
+        ["ShellSplitter.xaml"] = null,
+
         // Dialogs that bind nothing or bind with ElementName only: there is no
         // inherited context to check a path against, so the walk finds none. Listed
         // rather than omitted so a new binding in one of them cannot be added silently -
@@ -72,6 +82,7 @@ public sealed class XamlBindingGuardTests
         ["EditLyricLineDialog.xaml"] = null,
         ["MoveTrackDialog.xaml"] = null,
         ["RenameTrackDialog.xaml"] = null,
+        ["KaraokeStudioWindow.xaml"] = typeof(JockeyBox.Views.Studio.KaraokeStudioViewModel),
     };
 
     [Fact]

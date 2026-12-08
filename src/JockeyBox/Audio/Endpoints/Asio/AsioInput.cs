@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Dsp;
+using JockeyBox.Tools;
 using NAudio.Wave;
 
 namespace JockeyBox.Audio.Endpoints;
@@ -53,6 +55,15 @@ public sealed class AsioInput : IMicSource, IDisposable
     private int _disposed;
 
     /// <summary>
+    /// Set when the driver callback throws or the block no longer fits the buffers allocated at
+    /// init. The handler detaches itself and the ring's underrun path supplies silence; the
+    /// device is left running for every other strip of the interface.
+    /// </summary>
+    private int _faulted;
+
+    private int _faultLogged;
+
+    /// <summary>
     /// Opens (or joins) the driver and starts feeding this strip from channel
     /// <paramref name="channelOffset"/>.
     /// </summary>
@@ -83,7 +94,9 @@ public sealed class AsioInput : IMicSource, IDisposable
         };
         _waveFormat = _ring.WaveFormat;
 
-        _device = AsioDriverRegistry.Shared.Acquire(driverName, out int sourceChannels, out int framesPerBuffer);
+        _device = AsioDriverRegistry.Shared.Acquire(driverName, out int sourceChannels, out int framesPerBuffer,
+                                                    out int sampleRate);
+        DeviceRate = sampleRate;
         try
         {
             // Fail at construction, not on the driver thread where a throw has no catcher.
@@ -91,6 +104,16 @@ public sealed class AsioInput : IMicSource, IDisposable
 
             SourceChannels = sourceChannels;
             DeviceLatencyFrames = framesPerBuffer;
+            try
+            {
+                // The driver's own input names, for the strip label. A driver that throws or
+                // reports nothing leaves this empty and the label falls back to "ch N".
+                ChannelNames = AsioOwnership.Shared.InputChannelNames(driverName, _device, sourceChannels);
+            }
+            catch
+            {
+                ChannelNames = Array.Empty<string>();
+            }
             int block = Math.Max(framesPerBuffer, AudioEngine.BlockFrames);
             _interleaved = new float[block * sourceChannels];
             _stereo = new float[block * AudioEngine.Channels];
@@ -110,12 +133,24 @@ public sealed class AsioInput : IMicSource, IDisposable
     public int SourceChannels { get; }
 
     /// <summary>
+    /// The driver's own name for each input channel (index 0 is channel 1), empty entries where
+    /// it reported none. Display only; the strip key stays <see cref="MicStrip.DeviceId"/>.
+    /// </summary>
+    public IReadOnlyList<string> ChannelNames { get; private set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Frames the interface adds before this strip sees a sample. ASIO publishes no input
     /// latency, so the driver's buffer size is the honest conservative figure: one full block
     /// sits in the driver's buffer before the callback runs. Reporting 0 would under-pad this
     /// strip against a WASAPI mic and the two would comb-filter.
     /// </summary>
     public int DeviceLatencyFrames { get; }
+
+    /// <summary>
+    /// The rate the driver reported when it was opened - what it actually runs at, which can
+    /// differ from the rate the engine asked for. Used for the strip's rate label.
+    /// </summary>
+    public int DeviceRate { get; }
 
     /// <summary>Audio dropped because the ring overflowed, in frames (drop-oldest).</summary>
     public long DroppedFrames => Interlocked.Read(ref _droppedFrames);
@@ -139,51 +174,83 @@ public sealed class AsioInput : IMicSource, IDisposable
     private void OnAudioAvailable(object? sender, AsioAudioAvailableEventArgs e)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
+        if (Volatile.Read(ref _faulted) != 0) return;
 
-        int channels = e.InputBuffers.Length;
-        int frames = e.SamplesPerBuffer;
-        if (channels <= 0 || frames <= 0) return;
-
-        int needed = frames * channels;
-        if (needed > _interleaved.Length)
+        try
         {
-            // The driver raised its block size after init: one allocation, then steady state.
-            _interleaved = new float[needed];
-        }
+            int channels = e.InputBuffers.Length;
+            int frames = e.SamplesPerBuffer;
+            if (channels <= 0 || frames <= 0) return;
 
-        int stereoNeeded = frames * AudioEngine.Channels;
-        if (stereoNeeded > _stereo.Length)
+            // Pre-check against the buffers allocated at init. A driver that grows its block size
+            // after init faults here instead of overrunning the staging arrays: a throw from
+            // inside GetAsInterleavedSamples would escape into the driver's native frame.
+            int needed = frames * channels;
+            int stereoNeeded = frames * AudioEngine.Channels;
+            if (needed > _interleaved.Length || stereoNeeded > _stereo.Length)
+            {
+                Interlocked.Add(ref _droppedFrames, frames);
+                Fault(new InvalidOperationException(
+                    $"the driver changed its block size after init: {frames} frames x {channels} channels " +
+                    $"needs {needed} floats, staging holds {_interleaved.Length}"));
+                return;
+            }
+
+            // A driver that reports fewer channels than this strip asked for must not read past the
+            // block. Count it instead of throwing on the driver thread, where nothing can catch it.
+            if (_offset + AsioChannelMap.RequiredChannels(_mode) > channels)
+            {
+                Interlocked.Add(ref _droppedFrames, frames);
+                return;
+            }
+
+            e.GetAsInterleavedSamples(_interleaved);
+            AsioChannelMap.Map(
+                _interleaved.AsSpan(0, needed),
+                frames,
+                channels,
+                _offset,
+                _mode,
+                _stereo.AsSpan(0, stereoNeeded));
+
+            int before = _ring.DepthFrames;
+            _ring.Write(_stereo, 0, frames);
+            int dropped = before + frames - _ring.DepthFrames;
+            if (dropped > 0) Interlocked.Add(ref _droppedFrames, dropped);
+        }
+        catch (Exception ex)
         {
-            _stereo = new float[stereoNeeded];
+            // Never rethrow into native code and never stop or dispose the shared device: the other
+            // strips of this interface keep running and this one reads silence through the ring's
+            // existing underrun path.
+            Fault(ex);
         }
+    }
 
-        // A driver that reports fewer channels than this strip asked for must not read past the
-        // block. Count it instead of throwing on the driver thread, where nothing can catch it.
-        if (_offset + AsioChannelMap.RequiredChannels(_mode) > channels)
+    private void Fault(Exception ex)
+    {
+        if (Interlocked.Exchange(ref _faulted, 1) != 0) return;
+
+        // Detach while the device is alive: the registry still holds this strip's reference, so
+        // Dispose cannot have given the device back yet.
+        try { _device.AudioAvailable -= OnAudioAvailable; } catch { }
+
+        if (VolatileFlag.First(ref _faultLogged))
         {
-            Interlocked.Add(ref _droppedFrames, frames);
-            return;
+            Log.Warn($"asio: strip '{_driverName}' ch{_offset} faulted in the driver callback " +
+                     $"({ex.GetType().Name}: {ex.Message}); the strip reads silence until it is re-added");
         }
-
-        e.GetAsInterleavedSamples(_interleaved);
-        AsioChannelMap.Map(
-            _interleaved.AsSpan(0, needed),
-            frames,
-            channels,
-            _offset,
-            _mode,
-            _stereo.AsSpan(0, stereoNeeded));
-
-        int before = _ring.DepthFrames;
-        _ring.Write(_stereo, 0, frames);
-        int dropped = before + frames - _ring.DepthFrames;
-        if (dropped > 0) Interlocked.Add(ref _droppedFrames, dropped);
     }
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
+        // Order matters. 1) The flag silences any callback already in flight. 2) The unsubscribe
+        // happens while the device is still alive, because the registry reference is still held.
+        // 3) Only then does the registry drop the count; if this was the last strip it posts
+        // Stop() then Dispose() to the owner. Nothing native runs here, so this is safe on the
+        // render thread.
         try { _device.AudioAvailable -= OnAudioAvailable; } catch { }
         AsioDriverRegistry.Shared.Release(_driverName);
     }

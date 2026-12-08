@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using NAudio.Wave;
 using JockeyBox.Dsp;
@@ -67,6 +68,13 @@ public enum StemKind
 /// </summary>
 public sealed class DeckSource : ISampleProvider, IDisposable
 {
+    /// <summary>
+    /// Length of the de-click ramp at each vocal-gate boundary. 5 ms is long
+    /// enough to remove the step's click and short enough that no sung word is
+    /// lost; a longer fade would eat audible content on every mute.
+    /// </summary>
+    internal const double VocalGateRampSeconds = 0.005;
+
     public enum DeckState
     {
         Empty,
@@ -116,6 +124,22 @@ public sealed class DeckSource : ISampleProvider, IDisposable
     private double _pendingSyncOffsetMs;
     private IDeckGainSource? _gainSource;
 
+    // Vocal gate: media-time ranges where the vocals stem is muted. The list is
+    // normalised (sorted, overlaps merged) on the posting thread and swapped by
+    // reference, so the render thread neither sorts nor allocates. _gateFrame is
+    // the media frame of the next sample the summer pulls from the vocals file;
+    // it is the clock the gate is evaluated against.
+    private VocalGate _vocalGate = VocalGate.Empty;
+    private long _gateFrame;
+    private float _blockGateGain = 1f;
+
+    // Loop: media-time points, and a preallocated action so a wrap cannot
+    // allocate on the render thread (a fresh lambda per wrap would).
+    private bool _loopEnabled;
+    private double _loopStartSeconds;
+    private double _loopEndSeconds;
+    private readonly Action _loopSeek;
+
     // Which resident take is audible. Three envelopes (the crossfader's own type)
     // hold the per-reader mode weights, so a switch is a scheduled gain ramp in
     // engine frames and never a re-point of the readers.
@@ -142,6 +166,7 @@ public sealed class DeckSource : ISampleProvider, IDisposable
         _tempo = new TempoStage(_sum, TempoLatencyTable.Measured);
         Position = new DeckPosition(sampleRate);
         Commands = new RenderCommands();
+        _loopSeek = () => SeekInternal(_loopStartSeconds);
     }
 
     public WaveFormat WaveFormat { get; }
@@ -179,6 +204,13 @@ public sealed class DeckSource : ISampleProvider, IDisposable
     /// </summary>
     public (float Primary, float Karaoke, float Vocals) StemWeights =>
         (_blockPrimary, _blockKaraoke, _blockVocals);
+
+    /// <summary>
+    /// Gate gain applied to the last vocals sample of the most recent block
+    /// (1 = fully open, 0 = muted). Published for tests and diagnostics: a gate
+    /// that stepped instead of ramping would show here and in the samples.
+    /// </summary>
+    public float VocalGateGain => _blockGateGain;
 
     /// <summary>
     /// Duration of the loaded track in seconds. Published when the file is opened,
@@ -335,6 +367,14 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             FlushStages();
             Position.SetTrack(0);
             _durationSeconds = 0;
+            // Gate ranges and loop points are media positions in the file that
+            // is going away; the next track must not inherit either.
+            _vocalGate = VocalGate.Empty;
+            _gateFrame = 0;
+            _blockGateGain = 1f;
+            _loopEnabled = false;
+            _loopStartSeconds = 0;
+            _loopEndSeconds = 0;
             _state = DeckState.Empty;
             _error = null;
         });
@@ -419,6 +459,60 @@ public sealed class DeckSource : ISampleProvider, IDisposable
     {
         long frames = (long)Math.Round(Math.Max(0, rampMs) * _rate / 1000.0);
         RampStemWeights(kind, frames);
+    });
+
+    /// <summary>
+    /// Mute the vocals stem inside the given media-time ranges (a karaoke track
+    /// with no lead vocal between the lines). The ranges are sorted and merged
+    /// here, on the caller's thread; the render thread only ever swaps the
+    /// finished buffer in and evaluates it, so nothing on the audio path sorts
+    /// or allocates. Each boundary gets a <see cref="VocalGateRampSeconds"/>
+    /// linear ramp so the mute cannot click.
+    /// </summary>
+    public void SetVocalGate(IReadOnlyList<(double StartSec, double EndSec)> mutedRanges)
+    {
+        VocalGate gate = VocalGate.Normalise(mutedRanges);
+        Commands.Post(() =>
+        {
+            // No clock seed here: _gateFrame tracks the vocals reader's media
+            // position unconditionally (see SumProvider.Read), so it is already
+            // on the right frame when a gate arrives. Seeding from
+            // Position.SourceSeconds was wrong whenever the stretcher had
+            // consumed the reader ahead of the output clock — every boundary
+            // then landed late for the rest of the track.
+            _vocalGate = gate;
+        });
+    }
+
+    /// <summary>
+    /// The gate's gain at a media position, as the deck currently holds it. Read
+    /// only (diagnostics/tests): the installed gate lives on the render thread.
+    /// </summary>
+    internal float VocalGateGainAt(double seconds) =>
+        System.Threading.Volatile.Read(ref _vocalGate).GainAt(seconds);
+
+    /// <summary>
+    /// Loop the media region [<paramref name="startSec"/>, <paramref name="endSec"/>).
+    /// When enabled and the playhead passes the end, the next block starts at the
+    /// start again and the deck does not report end of track at the wrap.
+    /// </summary>
+    public void SetLoop(double startSec, double endSec, bool enabled = true) => Commands.Post(() =>
+    {
+        double a = Math.Min(startSec, endSec);
+        double b = Math.Max(startSec, endSec);
+
+        // SeekInternal clamps to duration - 1 ms, so a loop start inside the
+        // last 1 ms can never be reached: the deck wraps once per block forever
+        // and Ended never fires. Refuse such a loop instead of enabling it.
+        if (enabled && _durationSeconds > 0 && a >= _durationSeconds - 0.005)
+        {
+            _loopEnabled = false;
+            return;
+        }
+
+        _loopStartSeconds = Math.Max(0, a);
+        _loopEndSeconds = Math.Max(0, b);
+        _loopEnabled = enabled && b - a > 0.001;
     });
 
     /// <summary>The gain vector a mode means: (primary, karaoke, vocals).</summary>
@@ -511,6 +605,25 @@ public sealed class DeckSource : ISampleProvider, IDisposable
         return ReadSplit(buffer, offset, count, karaoke: false, advance: false);
     }
 
+    /// <summary>
+    /// Wrap at the loop end. The block that crossed the boundary plays out; the
+    /// posted seek runs at the top of the next block, so no media is skipped and
+    /// nothing extra is rendered. Returns true only at the actual loop boundary,
+    /// so a loop end beyond the file still ends the deck normally.
+    /// </summary>
+    private bool HandleLoopBoundary()
+    {
+        if (!_loopEnabled || _loopEndSeconds <= _loopStartSeconds) return false;
+
+        // A loop that ends at the file end must wrap before ReachedEnd's 5 ms
+        // tolerance could report the track as finished; mid-track loops stay exact.
+        double tolerance = _loopEndSeconds >= Position.DurationSeconds - 0.005 ? 0.005 : 0;
+        if (Position.SourceSeconds < _loopEndSeconds - tolerance) return false;
+
+        Commands.Post(_loopSeek);
+        return true;
+    }
+
     private int ReadMix(float[] buffer, int offset, int count)
     {
         if (_state != DeckState.Playing || _primary == null)
@@ -533,11 +646,30 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             // One weight sample per block, before the stretcher pulls the sum.
             SampleStemWeights();
 
-            // Sum + stretcher + per-frame gain in one pass.
-            _tempo.Read(buffer, offset, count);
-
             int frames = count / _channels;
-            ApplyGain(buffer, offset, frames);
+
+            // Detect the loop crossing *before* the block renders. The old path
+            // let the crossing block play to its end, so up to a whole block
+            // (10 ms) past _loopEnd was heard and the seek then started at the
+            // top of the *next* block — a hard, late seam on every iteration.
+            // Trim to the boundary, then wrap and render the rest of the block
+            // from the loop start; the engine ignores a short read and would
+            // otherwise leave stale audio in the tail.
+            int headFrames = frames;
+            bool wrapped = false;
+            double ratio = _tempo.Ratio > 0 ? _tempo.Ratio : 1.0;
+            if (_loopEnabled && _loopEndSeconds > _loopStartSeconds)
+            {
+                double sourceDelta = frames / (_rate * ratio);
+                if (Position.SourceSeconds + sourceDelta >= _loopEndSeconds)
+                {
+                    double untilBoundary = _loopEndSeconds - Position.SourceSeconds;
+                    headFrames = untilBoundary <= 0
+                        ? 0
+                        : (int)Math.Clamp(Math.Ceiling(untilBoundary * _rate * ratio), 1, frames);
+                    wrapped = true;
+                }
+            }
 
             // DeckPosition.Advance takes the *inverse* rate (output frames per
             // media second). The stretcher's Tempo is the opposite: media consumed
@@ -547,14 +679,35 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             // had consumed exactly 2.760 s. That clock is the UI playhead, the
             // waveform cursor and end-of-track detection, so the deck ran ahead of
             // its own sound and ended early.
-            Position.Advance(frames, _tempo.Ratio > 0 ? 1.0 / _tempo.Ratio : 1.0);
+            double advanceRatio = _tempo.Ratio > 0 ? 1.0 / _tempo.Ratio : 1.0;
 
-            if (Position.ReachedEnd())
+            if (headFrames > 0)
+            {
+                int headSamples = headFrames * _channels;
+                _tempo.Read(buffer, offset, headSamples);
+                Position.Advance(headFrames, advanceRatio);
+            }
+
+            if (wrapped)
+            {
+                SeekInternal(_loopStartSeconds);
+
+                int tailFrames = frames - headFrames;
+                if (tailFrames > 0)
+                {
+                    int tailSamples = tailFrames * _channels;
+                    _tempo.Read(buffer, offset + headFrames * _channels, tailSamples);
+                    Position.Advance(tailFrames, advanceRatio);
+                }
+            }
+            else if (Position.ReachedEnd())
             {
                 _state = DeckState.Ended;
                 Ended?.Invoke(this);
                 // Keep emitting the tail of this block; the next block is silence.
             }
+
+            ApplyGain(buffer, offset, frames);
         }
         catch (Exception ex)
         {
@@ -603,6 +756,7 @@ public sealed class DeckSource : ISampleProvider, IDisposable
         // current media frame before the summer includes it again, or the first
         // switch to Vocals after a split would jump backwards by the split's length.
         if (_vocals != null) _vocals.Seek(TimeSpan.FromSeconds(Position.SourceSeconds));
+        _gateFrame = (long)Math.Round(Position.SourceSeconds * _rate);
     }
 
     /// <summary>
@@ -640,7 +794,7 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             {
                 Position.Advance(frames, stage.Ratio > 0 ? 1.0 / stage.Ratio : 1.0);
 
-                if (Position.ReachedEnd())
+                if (!HandleLoopBoundary() && Position.ReachedEnd())
                 {
                     _state = DeckState.Ended;
                     Ended?.Invoke(this);
@@ -718,6 +872,7 @@ public sealed class DeckSource : ISampleProvider, IDisposable
 
         FlushStages();
         Position.Seek(clamped);
+        _gateFrame = (long)Math.Round(clamped * _rate);
     }
 
     private void Swap(Prepared prepared)
@@ -734,6 +889,16 @@ public sealed class DeckSource : ISampleProvider, IDisposable
 
         _durationSeconds = prepared.DurationSeconds;
         Position.SetTrack(_durationSeconds);
+        _gateFrame = 0;
+        // Swap reuses this DeckSource for the next track. A gate or loop left
+        // installed would mute the new song at the old song's timestamps and,
+        // worse, wrap it at the old loop points forever (HandleLoopBoundary
+        // returns true, so Ended never fires). Both are per-track state: clear.
+        _vocalGate = VocalGate.Empty;
+        _blockGateGain = 1f;
+        _loopEnabled = false;
+        _loopStartSeconds = 0;
+        _loopEndSeconds = 0;
         // A new pair starts in the mode the operator already chose, at rest.
         SnapStemWeights(StemMode);
         FlushStages();
@@ -815,15 +980,49 @@ public sealed class DeckSource : ISampleProvider, IDisposable
             if (karaoke != null && karaokeGain > 0f && _deck._karaokeScratch.Length >= count)
             {
                 Samples.ReadFull(karaoke, _deck._karaokeScratch, 0, count);
-                Samples.AddScaled(buffer, _deck._karaokeScratch, offset, count, karaokeGain);
+                Samples.AddScaled(buffer, offset, _deck._karaokeScratch, 0, count, karaokeGain);
             }
 
             float vocalsGain = _deck._vocalsSmooth * _deck._blockVocals;
             var vocals = _deck._vocals;
-            if (vocals != null && vocalsGain > 0f && _deck._vocalsScratch.Length >= count)
+            VocalGate gate = System.Threading.Volatile.Read(ref _deck._vocalGate);
+            bool gateActive = gate.HasRanges && vocals != null && _deck._vocalsScratch.Length >= count;
+            if (!gate.HasRanges) _deck._blockGateGain = 1f;
+            if (gateActive)
+            {
+                // Always pull the vocals take while a gate is installed, even at
+                // zero gain: skipping the read would let its reader fall behind the
+                // playhead and jump when the gate opened again.
+                Samples.ReadFull(vocals!, _deck._vocalsScratch, 0, count);
+
+                int frames = count / _deck._channels;
+                double seconds = (double)_deck._gateFrame / _deck._rate;
+                double perSample = 1.0 / _deck._rate;
+                float gain = 1f;
+                for (int f = 0; f < frames; f++)
+                {
+                    gain = gate.GainAt(seconds);
+                    int idx = f * _deck._channels;
+                    for (int c = 0; c < _deck._channels; c++)
+                        _deck._vocalsScratch[idx + c] *= gain;
+                    seconds += perSample;
+                }
+
+                _deck._gateFrame += frames;
+                _deck._blockGateGain = gain;
+
+                if (vocalsGain > 0f)
+                    Samples.AddScaled(buffer, offset, _deck._vocalsScratch, 0, count, vocalsGain);
+            }
+            else if (vocals != null && vocalsGain > 0f && _deck._vocalsScratch.Length >= count)
             {
                 Samples.ReadFull(vocals, _deck._vocalsScratch, 0, count);
-                Samples.AddScaled(buffer, _deck._vocalsScratch, offset, count, vocalsGain);
+                Samples.AddScaled(buffer, offset, _deck._vocalsScratch, 0, count, vocalsGain);
+                // Advance even without a gate installed: the clock must be the
+                // reader's media position at all times, not only while a gate
+                // exists, or installing one mid-track starts from a stale frame
+                // (and drifts by the stretcher's lead when it is engaged).
+                _deck._gateFrame += count / _deck._channels;
             }
 
             // Unity-gain sum. Mix mode adds the original (weight 1) and the karaoke
@@ -879,5 +1078,103 @@ public sealed class DeckSource : ISampleProvider, IDisposable
         }
     }
 
+    /// <summary>
+    /// Run any queued render-thread commands now. Shutdown only: the render thread
+    /// is stopped by then, so a posted <see cref="Unload"/> would otherwise never
+    /// run and its readers (and file handles) would live until GC.
+    /// </summary>
+    internal void DrainCommands() => Commands.Drain();
+
     public void Dispose() => Unload();
+}
+
+/// <summary>
+/// An immutable, sorted, merged set of media-time ranges where the vocals stem is
+/// muted. Built once on the posting thread (<see cref="Normalise"/>) and shared
+/// with the render thread by reference, so the audio path only ever evaluates it.
+/// </summary>
+internal sealed class VocalGate
+{
+    /// <summary>No ranges: the gate is fully open.</summary>
+    public static readonly VocalGate Empty = new(Array.Empty<double>());
+
+    // Packed [start0, end0, start1, end1, ...] in seconds, ascending and disjoint.
+    private readonly double[] _edges;
+
+    private VocalGate(double[] edges) => _edges = edges;
+
+    public bool HasRanges => _edges.Length > 0;
+
+    /// <summary>
+    /// Sort and merge the caller's ranges. Overlaps become one range, reversed
+    /// input is accepted, and ranges no longer than the de-click ramp are dropped
+    /// (they cannot be faded without eating the whole range).
+    /// </summary>
+    public static VocalGate Normalise(IReadOnlyList<(double StartSec, double EndSec)> ranges)
+    {
+        if (ranges == null || ranges.Count == 0) return Empty;
+
+        var sorted = new List<(double Start, double End)>(ranges.Count);
+        for (int i = 0; i < ranges.Count; i++)
+        {
+            double s = Math.Max(0, Math.Min(ranges[i].StartSec, ranges[i].EndSec));
+            double e = Math.Max(ranges[i].StartSec, ranges[i].EndSec);
+            if (e - s <= DeckSource.VocalGateRampSeconds) continue;
+            sorted.Add((s, e));
+        }
+
+        if (sorted.Count == 0) return Empty;
+        sorted.Sort((a, b) => a.Start.CompareTo(b.Start));
+
+        var packed = new List<double>(sorted.Count * 2);
+        double start = sorted[0].Start;
+        double end = sorted[0].End;
+        for (int i = 1; i < sorted.Count; i++)
+        {
+            // Merge when the ranges touch *or* are closer than one de-click
+            // ramp. Two ranges a few ms apart would otherwise keep separate
+            // ramps whose half-ramp windows overlap: GainAt returns the first
+            // range's tail, then `continue`s into the second range's down-ramp,
+            // and the weight steps (the click the ramp exists to prevent).
+            if (sorted[i].Start - DeckSource.VocalGateRampSeconds <= end)
+            {
+                if (sorted[i].End > end) end = sorted[i].End;
+            }
+            else
+            {
+                packed.Add(start);
+                packed.Add(end);
+                start = sorted[i].Start;
+                end = sorted[i].End;
+            }
+        }
+
+        packed.Add(start);
+        packed.Add(end);
+        return new VocalGate(packed.ToArray());
+    }
+
+    /// <summary>
+    /// Gain for a media position: 1 outside every range, 0 well inside one, and a
+    /// linear <see cref="DeckSource.VocalGateRampSeconds"/> ramp centred on each
+    /// boundary (half the ramp lies inside the range, half outside).
+    /// </summary>
+    public float GainAt(double seconds)
+    {
+        double half = DeckSource.VocalGateRampSeconds * 0.5;
+        for (int i = 0; i < _edges.Length; i += 2)
+        {
+            double s = _edges[i];
+            double e = _edges[i + 1];
+
+            if (seconds <= s - half) return 1f;
+            if (seconds >= e + half) continue; // before the next range (sorted)
+
+            double down = (s + half - seconds) / (2 * half); // 1 -> 0 across the start
+            double up = (seconds - (e - half)) / (2 * half); // 0 -> 1 across the end
+            return (float)Math.Clamp(Math.Max(down, up), 0, 1);
+        }
+
+        return 1f;
+    }
 }

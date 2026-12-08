@@ -1,8 +1,10 @@
 using System;
+using System.Threading.Tasks;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using JockeyBox.Audio;
+using JockeyBox.Tools;
 
 namespace JockeyBox.ViewModels;
 
@@ -38,6 +40,18 @@ public partial class MainViewModel
     private DispatcherTimer? _micMeter;
 
     // ---------------------------------------------------------------- init
+
+    /// <summary>True while the strip build for the last apply is still on the pool thread.</summary>
+    private bool _micRouteApplying;
+
+    /// <summary>The apply whose completion owns the "updating" state; a newer one replaces it.</summary>
+    private Task? _micRouteTask;
+
+    /// <summary>Completes once the last apply has finished and the status line is settled.</summary>
+    private Task _micRouteCompletion = Task.CompletedTask;
+
+    /// <summary>Test seam: await the in-flight route apply before asserting on the strips.</summary>
+    internal Task MicRouteCompletion => _micRouteCompletion;
 
     /// <summary>
     /// Adopt the saved microphone settings and start the peak meter. Called once
@@ -139,8 +153,61 @@ public partial class MainViewModel
     private void ApplyMicRoute()
     {
         if (_transport?.Engine == null) return;
-        _transport.ApplyMicSettings(_settings);
+
+        // The build runs off the UI thread: an ASIO Init can block for seconds, and a frozen
+        // window gets closed. The status line says so while it runs, and a second Apply joins
+        // the run in flight instead of opening a second set of strips.
+        Task apply;
+        try
+        {
+            apply = _transport.ApplyMicSettingsAsync(_settings);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"mic route apply could not start: {ex.Message}");
+            return;
+        }
+
+        _micRouteTask = apply;
+        _micRouteApplying = true;
+        MicStatusText = "updating mic…";
+        _micRouteCompletion = FinishMicRouteAsync(apply);
+    }
+
+    private async Task FinishMicRouteAsync(Task apply)
+    {
+        try
+        {
+            // Never blocks the UI thread: the build is on a pool thread already.
+            await apply.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"mic route apply failed: {ex.Message}");
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        try
+        {
+            if (dispatcher != null && !dispatcher.CheckAccess())
+                await dispatcher.InvokeAsync(() => CompleteMicRoute(apply));
+            else
+                CompleteMicRoute(apply);
+        }
+        catch (Exception ex)
+        {
+            // A shutting-down dispatcher must not turn a finished build into a fault.
+            Log.Warn($"mic route status update failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>UI thread: drop the "updating" state unless a newer apply now owns it.</summary>
+    private void CompleteMicRoute(Task apply)
+    {
+        if (!ReferenceEquals(_micRouteTask, apply)) return;
+        _micRouteApplying = false;
         UpdateMicStatus();
+        PollMic();
     }
 
     /// <summary>Poll one meter: the selected strip's peak, never the loudest device's.</summary>
@@ -162,6 +229,13 @@ public partial class MainViewModel
         if (_transport?.Engine == null)
         {
             MicStatusText = "off";
+            return;
+        }
+
+        if (_micRouteApplying)
+        {
+            // The strips are being built off the UI thread; "missing" would be a lie.
+            MicStatusText = "updating mic…";
             return;
         }
 

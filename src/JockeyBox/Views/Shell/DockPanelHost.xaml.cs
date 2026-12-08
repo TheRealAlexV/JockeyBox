@@ -30,8 +30,16 @@ public partial class DockPanelHost : UserControl
     /// and the two deck cards plus the transport. A dock wider than the window minus
     /// this leaves the centre a strip, so the ceiling is derived, never fixed - the
     /// same rule the old library-only clamp used, made generic for every panel.
+    ///
+    /// <para><b>Why 740 and not 855.</b> At 855 the ceiling at the default 1400 window
+    /// was 545 - exactly the library's default width - so the LIBRARY pane could not be
+    /// widened at all, and the playlist rail inside it was capped by the resulting pane
+    /// width. 740 gives the dock 660 at 1400 (115 px of headroom above the default)
+    /// while leaving the centre no narrower than it already is at the 1040 minimum
+    /// window with the dock at its 300 px floor (1040 - 740 = 300, exactly that floor,
+    /// so narrowing below 1040 still cannot squeeze the pane further).</para>
     /// </summary>
-    private const double CentreFloor = 855;
+    private const double CentreFloor = 740;
 
     /// <summary>Content per panel, kept whether the panel is docked, closed or popped out.</summary>
     private readonly Dictionary<ShellPanelId, FrameworkElement> _live = new();
@@ -53,6 +61,14 @@ public partial class DockPanelHost : UserControl
     private readonly HashSet<ShellPanelId> _poppedOut = new();
 
     private AppSettings? _settings;
+
+    /// <summary>
+    /// True from DragStarted until DragCompleted. While the splitter is moving, the
+    /// layout pass must not snap the width back to the remembered one: the thumb's
+    /// Width change triggers a layout, and <see cref="FitToWindow"/> would otherwise
+    /// re-apply <see cref="RequestedWidth"/> before the next DragDelta arrives.
+    /// </summary>
+    private bool _dragging;
 
     /// <summary>Production: the XAML-created instance shows the real panel set.</summary>
     public DockPanelHost()
@@ -210,6 +226,11 @@ public partial class DockPanelHost : UserControl
     /// </summary>
     public void FitToWindow()
     {
+        // A live drag owns the width: this pass is running because that drag changed
+        // it, and re-applying the remembered width would undo the drag one event at
+        // a time. DragCompleted clears the flag after it persists the new width, so
+        // the next pass reads the live number back and leaves it alone.
+        if (_dragging) return;
         if (Current is not { } id) return;
         if (_panels.TryGetValue(id, out var definition)) ApplyWidth(definition);
     }
@@ -265,13 +286,27 @@ public partial class DockPanelHost : UserControl
         if (Current is not { } id) return;
         if (!_panels.TryGetValue(id, out var definition)) return;
 
-        // Dragging right narrows the dock: the splitter is on the inner edge, so the
-        // delta is subtracted from the width rather than added to it.
-        Width = ClampWidth(Width - e.HorizontalChange, definition);
+        // Dragging right widens the dock: the splitter is on the inner (right) edge
+        // and the host is anchored left, so the delta is added, matching
+        // ShellSplitter's column rule. (The thumb reports its delta in its own
+        // coordinate space, so a width change moves that space with the pointer;
+        // adding keeps the edge tracking the pointer 1:1.)
+        Width = ClampWidth(Width + e.HorizontalChange, definition);
         e.Handled = true;
     }
 
-    private void OnSplitterDragCompleted(object sender, DragCompletedEventArgs e) => PersistWidth();
+    private void OnSplitterDragStarted(object sender, DragStartedEventArgs e)
+    {
+        _dragging = true;
+        e.Handled = true;
+    }
+
+    private void OnSplitterDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        PersistWidth();
+        _dragging = false;
+        e.Handled = true;
+    }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
 

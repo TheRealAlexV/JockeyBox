@@ -17,11 +17,26 @@ public readonly record struct ChannelLatency(string ChannelId, int ChainFrames, 
 /// by padding the fastest channels up to <see cref="MaxLatencyFrames"/>, which keeps every
 /// stream causal.
 /// </para>
+/// <para>
+/// <b>Single-thread ownership.</b> This class does not lock: every mutation runs on the one
+/// thread that owns it (in the mixer, the render thread, fed by posted commands). Callers must
+/// not <see cref="Set"/> from two threads at once; a concurrent dictionary write corrupts its
+/// bucket chain and the audio thread spins forever. The backing collections are pre-sized so a
+/// registration on the owning thread does not allocate.
+/// </para>
 /// </summary>
 public sealed class LatencyLedger
 {
-    private readonly List<ChannelLatency> _entries = new();
-    private readonly Dictionary<string, int> _indexById = new(StringComparer.Ordinal);
+    private readonly List<ChannelLatency> _entries;
+    private readonly Dictionary<string, int> _indexById;
+
+    /// <summary>Builds an empty ledger that can register <paramref name="capacity"/> channels
+    /// without growing (and so without allocating on the owning thread).</summary>
+    public LatencyLedger(int capacity = 0)
+    {
+        _entries = new List<ChannelLatency>(Math.Max(0, capacity));
+        _indexById = new Dictionary<string, int>(Math.Max(0, capacity), StringComparer.Ordinal);
+    }
 
     /// <summary>Every channel entry, in registration order.</summary>
     public IReadOnlyList<ChannelLatency> Entries => _entries;
@@ -40,6 +55,13 @@ public sealed class LatencyLedger
 
             return max;
         }
+    }
+
+    /// <summary>Forgets every channel, keeping the pre-sized capacity. Owning thread only.</summary>
+    public void Clear()
+    {
+        _entries.Clear();
+        _indexById.Clear();
     }
 
     /// <summary>Registers or replaces a channel's latency figures. Values must be non-negative.</summary>

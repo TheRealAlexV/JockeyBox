@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
+using JockeyBox.Audio.Graph;
 using JockeyBox.Dsp;
 using JockeyBox.Settings;
 using JockeyBox.Tools;
@@ -87,6 +88,11 @@ public partial class MainViewModel
     {
         OnPropertyChanged(nameof(HasSelectedMicStrip));
         OnPropertyChanged(nameof(ShowStripControls));
+
+        // The card follows the strip the rack is editing, so a different strip shows its own
+        // proposals at once rather than a second later, and no strip hides the card.
+        RefreshCoachCard();
+
         if (value == null) return;
 
         // Selection is the mic row's selection: choosing a strip retargets the gain,
@@ -111,16 +117,15 @@ public partial class MainViewModel
     // ---------------------------------------------------------------- writes
 
     /// <summary>
-    /// One device, one render-thread action - the path <c>MixerApiRouter</c> uses. Returns at
-    /// once; the change lands at the top of the next block.
+    /// One device, one named field, one render-thread action - the path the channel-strip view
+    /// models use. Returns at once; the change lands at the top of the next block.
     /// </summary>
-    internal void WriteStrip(string deviceId, StripParameters parameters)
+    internal void WriteStrip(string deviceId, FieldWrite write)
     {
         var mics = _transport?.Engine?.Mics;
         if (mics == null) return;
 
-        var update = new KeyValuePair<string, StripParameters>(deviceId, parameters);
-        mics.Commands.Post(() => mics.ApplyAll(new[] { update }));
+        mics.ApplyGuarded(deviceId, new[] { write });
         _mixerPersistDueAt = Environment.TickCount64 + MixerPersistDebounceMs;
     }
 
@@ -193,6 +198,7 @@ public partial class MainViewModel
             strip.IsOpen = strips[i].IsOpen;
             strip.ChainFrames = strips[i].ChainLatencyFrames;
             strip.PadFrames = maxChain - strips[i].ChainLatencyFrames;
+            strip.ApplyAnalysis(mics.Coach.SnapshotFor(strips[i].DeviceId ?? ""));
 
             if (parameters != null && parameters.TryGetValue(strips[i].DeviceId ?? "", out StripParameters applied))
                 strip.Apply(applied);
@@ -213,6 +219,11 @@ public partial class MainViewModel
 
         SyncStripSelection();
         PersistMixerIfDue();
+
+        // Feed the coach from the same tick, at 1 Hz rather than meter rate: a proposal is
+        // built from multi-second averages and lives for 30 s, so a second of lag is invisible
+        // and twenty evaluations a second would only add work.
+        if (_coachTicks++ % CoachTickEvery == 0) CoachTick(mics);
     }
 
     private int MaxPad()
@@ -235,7 +246,7 @@ public partial class MainViewModel
         return false;
     }
 
-    private void HasMicStripsChanged()
+    internal void HasMicStripsChanged()
     {
         OnPropertyChanged(nameof(HasMicStrips));
         MicStripCountText = MicStrips.Count == 1

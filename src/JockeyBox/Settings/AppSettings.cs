@@ -549,6 +549,40 @@ public class AppSettings
     public Dictionary<string, PanelLayoutEntry> PanelLayout { get; set; } = new();
 
     /// <summary>
+    /// Splitter positions in the centre column and the library pane, keyed by seam
+    /// name ("lib.playlists", "waveform"). A key left by a seam this build no
+    /// longer has is dropped in <see cref="PostProcess"/>.
+    /// A pixel size of 0 means "never dragged", which each seam answers with its
+    /// own default.
+    /// </summary>
+    public Dictionary<string, double> ShellSeams { get; set; } = new();
+
+    /// <summary>The remembered pixel size of a seam, or 0 when never dragged.</summary>
+    public double Seam(string seam)
+    {
+        ShellSeams ??= new();
+        return ShellSeams.TryGetValue(seam, out double value) ? value : 0;
+    }
+
+    /// <summary>Remember a seam's pixel size. Callers save afterwards.</summary>
+    public void SetSeam(string seam, double value)
+    {
+        ShellSeams ??= new();
+        ShellSeams[seam] = value;
+    }
+
+    /// <summary>
+    /// Forget a seam's pixel size entirely, rather than storing 0 for it. A seam that
+    /// has never been dragged, or whose remembered size turned out to be a bound,
+    /// must leave no key at all: an absent key is what lets the XAML floor and the
+    /// band's measured content stay the only authority on its size.
+    /// </summary>
+    public void RemoveSeam(string seam)
+    {
+        ShellSeams?.Remove(seam);
+    }
+
+    /// <summary>
     /// The entry for a panel, created on first use. Never null: callers write through
     /// it (width, window rectangle, always-on-top) rather than replacing it.
     /// </summary>
@@ -853,6 +887,34 @@ public class AppSettings
         if (settings.NormalizeVirtualAsioBuses() > 0)
             Log.Warn("settings: more than one bus was flagged for the virtual ASIO ring; " +
                      "only the first in routing order can publish, so the rest were cleared");
+
+        // The transport and crossfader seams were removed: those bands are
+        // content-sized, so a stored height for either would be a value nothing
+        // reads. Drop the keys on load and rewrite once, so a control that no
+        // longer exists never leaves a setting behind (and a wider window cannot
+        // resurrect it).
+        settings.ShellSeams ??= new Dictionary<string, double>();
+        bool seamsChanged = settings.ShellSeams.Remove("deck.transport")
+                            | settings.ShellSeams.Remove("deck.crossfader");
+
+        // A seam position only means something inside the band's own range, and this
+        // layer does not know those ranges (a row's floor comes from its content, its
+        // ceiling from the control that binds it), so the range checks live with the
+        // seam - see ShellSplitter.BindRow and SetFloor, which delete a value sitting
+        // on a bound or below a measured floor and rewrite the file there.
+        // What can be judged here is a value no range could contain: a size of zero
+        // or less, or a number that is not finite. Both are leftovers rather than
+        // choices.
+        foreach (string dead in settings.ShellSeams
+                     .Where(pair => !double.IsFinite(pair.Value) || pair.Value <= 0)
+                     .Select(pair => pair.Key)
+                     .ToList())
+        {
+            settings.ShellSeams.Remove(dead);
+            seamsChanged = true;
+        }
+
+        if (seamsChanged) settings.Save();
         return settings;
     }
 
@@ -1189,6 +1251,13 @@ public sealed class MicDeviceSettings
     public float Volume { get; set; } = 1.0f;
     public bool Muted { get; set; }
     public bool Monitor { get; set; }
+
+    /// <summary>
+    /// Echo cancellation for this device. Off for every record that predates it:
+    /// a settings.json without the member deserialises to false, and a DJ mid-set
+    /// must not have their mic path changed by an upgrade.
+    /// </summary>
+    public bool AecEnabled { get; set; }
 
     // Additive on the schema, the same precedent as MixerEnabled: a settings.json that
     // already exists has no "Channel" and deserialises to -1, meaning the whole device.

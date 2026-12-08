@@ -48,6 +48,17 @@ public static class Samples
         for (int i = 0; i < count; i++) dst[offset + i] += src[offset + i] * gain;
     }
 
+    /// <summary>
+    /// <c>dst[dstOffset + i] += src[srcOffset + i] * gain</c>. The scratch
+    /// buffers a stem is summed from always start at 0, so the two offsets are
+    /// not the same when the caller renders into a slice of a larger block.
+    /// </summary>
+    public static void AddScaled(float[] dst, int dstOffset, float[] src, int srcOffset, int count, float gain)
+    {
+        if (gain == 0f) return;
+        for (int i = 0; i < count; i++) dst[dstOffset + i] += src[srcOffset + i] * gain;
+    }
+
     /// <summary><c>dst = src * gain</c> over interleaved samples.</summary>
     public static void CopyScaled(float[] src, int offset, int count, float gain, float[] dst)
     {
@@ -135,4 +146,10 @@ public sealed class RenderCommands
 
     /// <summary>Number of pending actions (diagnostics only).</summary>
     public int Count => _queue.Count;
+
+    /// <summary>
+    /// Discard every queued action without running it. Shutdown only: the mixer calls this after
+    /// it has disposed the strips a queued retire action still refers to.
+    /// </summary>
+    public void Clear() => _queue.Clear();
 }

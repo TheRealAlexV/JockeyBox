@@ -1,0 +1,264 @@
+<UserControl x:Class="JockeyBox.Views.CoachCard"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:JockeyBox.ViewModels"
+             x:Name="Root">
+    <!-- The Mic Coach card, inside the strip rack. Resting state is Collapsed: a mixing
+         panel earns its space, an empty advisory box does not. Every proposal field is
+         listed; the body scrolls only when the operator's text size makes it taller than
+         the 150 px the rack can give it, never the panel frame. -->
+    <UserControl.Resources>
+        <!-- Both card buttons carry their own keyboard focus ring: the app's default
+             Button template draws none, and Tab must show where it is. The ring is a
+             2 px accent border inside the same box, so nothing reflows when it appears. -->
+        <Style x:Key="CoachPrimary" TargetType="Button">
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="FontSize" Value="8.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Background" Value="{StaticResource AccentABrush}"/>
+            <Setter Property="Foreground" Value="{StaticResource WindowBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource AccentABrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" CornerRadius="3" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#5BD8FF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#8AE6FF"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <!-- Dark ring on the cyan fill (9.7:1); a white ring would be 1.6:1. -->
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource WindowBrush}"/>
+                                <Setter TargetName="bd" Property="BorderThickness" Value="2"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="CoachQuiet" TargetType="Button">
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="Padding" Value="7,0"/>
+            <Setter Property="FontSize" Value="8.5"/>
+            <Setter Property="Background" Value="{StaticResource PanelBrush}"/>
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <!-- 5.15:1 against the card: the quiet button is identified by its outline,
+                 and the house border (#2B303B) is 1.21:1 there, i.e. not a boundary. -->
+            <Setter Property="BorderBrush" Value="{StaticResource TextDimBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" CornerRadius="3" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource AccentABrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{StaticResource PressedBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource AccentABrush}"/>
+                                <Setter TargetName="bd" Property="BorderThickness" Value="2"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="CoachPager" TargetType="Button" BasedOn="{StaticResource CoachQuiet}">
+            <Setter Property="Width" Value="16"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+        </Style>
+
+        <Style x:Key="CoachRowText" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontSize" Value="9"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Border x:Name="Frame" Margin="0,4,0,0" Padding="7,6,7,6"
+            Background="{StaticResource PanelAltBrush}"
+            BorderBrush="{StaticResource BorderBrush}"
+            BorderThickness="1" CornerRadius="4">
+        <Border.Style>
+            <Style TargetType="Border">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasCard}" Value="True">
+                        <Setter Property="Visibility" Value="Visible"/>
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </Border.Style>
+
+        <DockPanel LastChildFill="True">
+            <!-- Header: title and pager on one line, the actions on their own right-aligned
+                 line. Two lines rather than one because at 200% text scale the dock is about
+                 190 DIPs wide, and three buttons beside the title do not fit there. -->
+            <StackPanel DockPanel.Dock="Top" Margin="0,0,0,3">
+                <StackPanel Orientation="Horizontal">
+                    <Border Width="2" Height="11" Background="{StaticResource AccentABrush}"
+                            CornerRadius="1" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="MIC COACH" FontSize="8" FontWeight="Bold"
+                               Foreground="{StaticResource TextDimBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding KindTitle}" FontSize="9.5" FontWeight="Bold"
+                               Foreground="{StaticResource TextBrush}" Margin="6,0,0,0"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding PagerText}" FontSize="8" Margin="6,0,0,0"
+                               Foreground="{StaticResource TextDimBrush}" VerticalAlignment="Center"
+                               Visibility="{Binding HasPager, Converter={StaticResource BoolToVisibility}}"/>
+                    <Button Style="{StaticResource CoachPager}" Content="&#x2039;"
+                            Command="{Binding PreviousCommand}" Margin="4,0,0,0"
+                            Visibility="{Binding HasPager, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.Name="Previous suggestion"
+                            ToolTip="Previous suggestion"/>
+                    <Button Style="{StaticResource CoachPager}" Content="&#x203A;"
+                            Command="{Binding NextCommand}"
+                            Visibility="{Binding HasPager, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.Name="Next suggestion"
+                            ToolTip="Next suggestion"/>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,3,0,0">
+                    <TextBlock Text="{Binding WaitingText}" FontSize="8" Margin="0,0,6,0"
+                               Foreground="{StaticResource TextDimBrush}" VerticalAlignment="Center"
+                               Visibility="{Binding HasWaiting, Converter={StaticResource BoolToVisibility}}"/>
+                    <Button Style="{StaticResource CoachPrimary}" Content="Accept"
+                            Command="{Binding AcceptCommand}"
+                            Visibility="{Binding IsProposalMode, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.Name="Accept this suggestion"
+                            ToolTip="Write these values to the strip"/>
+                    <Button Style="{StaticResource CoachQuiet}" Content="Dismiss" Margin="4,0,0,0"
+                            Command="{Binding DismissCommand}"
+                            Visibility="{Binding IsProposalMode, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.Name="Dismiss this suggestion for the session"
+                            ToolTip="Do not suggest this again this session"/>
+                    <Button Style="{StaticResource CoachQuiet}" Content="Check again"
+                            Command="{Binding CheckAgainCommand}"
+                            Visibility="{Binding IsDismissedMode, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.Name="Check this strip again"
+                            ToolTip="Let the coach suggest this kind again"/>
+                    <Button Style="{StaticResource CoachQuiet}" Content="Close" Margin="4,0,0,0"
+                            Command="{Binding CloseCommand}"
+                            Visibility="{Binding IsOverlayMode, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.Name="Close the result"/>
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Body. Capped, and this is the one region allowed to scroll: the card can
+                 grow inside it when the text is scaled, the rack card never grows. -->
+            <ScrollViewer x:Name="CoachBody" MaxHeight="150" Focusable="True" IsTabStop="True"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          AutomationProperties.Name="Suggestion detail"
+                          ToolTip="Scroll for the full suggestion">
+                <StackPanel>
+                    <TextBlock Text="{Binding StageNote}" TextWrapping="Wrap" FontSize="8.5"
+                               Foreground="{StaticResource WarningBrush}" Margin="0,0,0,3"
+                               Visibility="{Binding HasStageNote, Converter={StaticResource BoolToVisibility}}"/>
+
+                    <TextBlock Text="{Binding Reason}" TextWrapping="Wrap" FontSize="9.2"
+                               LineHeight="11.5" Foreground="{StaticResource TextBrush}"
+                               ToolTip="{Binding Evidence}"
+                               Visibility="{Binding IsProposalMode, Converter={StaticResource BoolToVisibility}}"/>
+
+                    <ItemsControl ItemsSource="{Binding Changes}" Margin="0,3,0,0"
+                                  Visibility="{Binding IsProposalMode, Converter={StaticResource BoolToVisibility}}"
+                                  AutomationProperties.Name="Fields this suggestion changes">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:CoachChangeRow}">
+                                <Grid Height="13">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" MaxWidth="86"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding Label}" FontSize="9"
+                                               Foreground="{StaticResource TextDimBrush}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding CurrentText}"
+                                               Style="{StaticResource CoachRowText}"
+                                               Foreground="{StaticResource TextDimBrush}"
+                                               HorizontalAlignment="Right" Margin="0,0,6,0"/>
+                                    <TextBlock Grid.Column="2" Text="&#x2192;" FontSize="9"
+                                               Foreground="{StaticResource TextDimBrush}"
+                                               VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding ProposedText}"
+                                               FontWeight="Bold" HorizontalAlignment="Right">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource CoachRowText}">
+                                                <Setter Property="Foreground" Value="{StaticResource AccentABrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsStageEnable}" Value="True">
+                                                        <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Grid.Column="4" Text=" NEW" FontSize="7.5" FontWeight="Bold"
+                                               Foreground="{StaticResource WarningBrush}"
+                                               VerticalAlignment="Center"
+                                               Visibility="{Binding IsStageEnable, Converter={StaticResource BoolToVisibility}}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock Text="{Binding OutcomeText}" TextWrapping="Wrap" FontSize="9.2"
+                               LineHeight="12" Margin="0,1,0,0"
+                               Visibility="{Binding IsOutcomeMode, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding OutcomeApplied}" Value="False">
+                                        <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <TextBlock Text="{Binding DismissedText}" TextWrapping="Wrap" FontSize="9.2"
+                               LineHeight="12" Margin="0,1,0,0"
+                               Foreground="{StaticResource TextBrush}"
+                               Visibility="{Binding IsDismissedMode, Converter={StaticResource BoolToVisibility}}"/>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</UserControl>

@@ -55,4 +55,42 @@ public class GainStageTests
         Assert.True(Math.Abs(output[0] - block[0] * target) <= 1e-6,
             $"the first sample after Reset should already carry the target gain: {output[0]:R} vs {block[0] * target:R}");
     }
+
+    [Fact]
+    public void Ramp_down_to_zero_db_lands_on_bit_exact_unity_without_a_step()
+    {
+        var stage = new GainStage { GainDb = 6 };
+
+        // Converge the +6 dB ramp so the stage is genuinely in circuit.
+        var warm = new float[256];
+        Array.Fill(warm, 0.5f);
+        stage.Process(warm);
+        Assert.False(stage.IsNeutral);
+
+        stage.GainDb = 0;
+        Assert.False(stage.IsNeutral, "a reached 0 dB must ramp, not snap mid-flight");
+
+        var block = new float[256];
+        Array.Fill(block, 0.5f);
+        stage.Process(block);
+
+        // The smoother snaps exactly onto Target when the 64-frame ramp ends, so a stage
+        // returned to 0 dB is bit-transparent again, sample for sample.
+        for (int i = 64; i < block.Length; i++)
+        {
+            Assert.Equal(
+                BitConverter.SingleToInt32Bits(0.5f),
+                BitConverter.SingleToInt32Bits(block[i]));
+        }
+
+        Assert.True(stage.IsNeutral);
+
+        // The ramp moves monotonically from the boosted gain to unity: no sample steps.
+        for (int i = 1; i < 64; i++)
+        {
+            Assert.True(block[i] <= block[i - 1], $"sample {i} jumped up");
+            Assert.True(block[i - 1] - block[i] < 0.02f,
+                $"sample {i} dropped by {block[i - 1] - block[i]:R}");
+        }
+    }
 }

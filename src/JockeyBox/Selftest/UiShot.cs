@@ -12,8 +12,11 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using JockeyBox.Activity;
+using JockeyBox.Audio.Coach;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Downloads;
+using JockeyBox.Dsp;
+using JockeyBox.Dsp.Analysis;
 using JockeyBox.Library;
 using JockeyBox.Playback;
 using JockeyBox.Sources;
@@ -102,18 +105,25 @@ internal static class UiShot
             return 3;
         }
 
+        // Time the constructor, not just the render: for the settings dialog almost
+        // all of the "it takes ages to open" happens here, before Show() exists to
+        // measure. Print it so a slow open is attributable even when nothing logs.
+        var constructWatch = Stopwatch.StartNew();
         Window window = target switch
         {
-            "settings" => new SettingsWindow(Settings.AppSettings.Load()),
+            "settings" => BuildSettingsWindow(),
             // Diagnostics against a fresh engine: an idle engine is the honest state of a
             // process that has not been asked to play anything, and it still exercises
             // every read on the panel.
             "diag" => new DiagnosticsWindow(new AudioEngine(), Settings.AppSettings.Load()),
             "youtubesearch" => new YouTubeSearchWindow(StubYouTubeSearch(Harness.Flag(args, "--uishot-audition"))),
+            "studio" => CreateStudioWindowForUiShot(args),
             "youtubetab" => new MainWindow(),
             "spotifytab" => new MainWindow(),
             _ => new MainWindow(),
         };
+        Console.Out.WriteLine($"uishot: target {target} constructed in {constructWatch.ElapsedMilliseconds}ms");
+        Console.Out.Flush();
 
         // --uishot-audition on the Spotify tab: SpotifyView.xaml binds its strip to
         // SpotifyViewModel.Preview, so the same stub state goes there. Nothing is
@@ -202,6 +212,12 @@ internal static class UiShot
                 RailMixCycle(panes);
         }
 
+        // --uishot-coach <mode>: put a real Mic Coach proposal on the strips page. The
+        // reading is injected (no capture device in the harness), but the proposal is the
+        // real policy's, the accept is the real guarded write, and the card is the real one.
+        if (Harness.Flag(args, "--uishot-coach") is { } coachMode
+            && window.DataContext is MainViewModel coachVm)
+            SeedCoach(coachVm, coachMode, window as MainWindow);
 
 
 
@@ -290,6 +306,24 @@ internal static class UiShot
             return 4;
         }
         long firstFrameMs = firstFrameWatch.ElapsedMilliseconds;
+
+        // --uishot-seam waveform=160,lib.playlists=180: move a seam the way the end
+        // of a drag does, clamped and persisted. A first run proves the clamp and
+        // writes settings.json; a second run without the flag proves the position
+        // survived a restart by reading it back into the same probe line.
+        if (Harness.Flag(args, "--uishot-seam") is { } seamText && window is MainWindow seamWindow)
+        {
+            foreach (string pair in seamText.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] parts = pair.Split('=', 2);
+                if (parts.Length != 2 || !double.TryParse(parts[1].Trim(), NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out double px)) continue;
+                string seamName = parts[0].Trim();
+                bool moved = seamWindow.MoveSeam(seamName, px);
+                Console.Out.WriteLine($"uishot: seam {seamName} asked {px:0.#}, {(moved ? "applied" : "UNKNOWN SEAM")}");
+            }
+            UiPump.Pump(150);
+        }
 
         // Settle, do not sleep. The library body sits under a "Loading playlist…"
         // border while MainViewModel.IsPlaylistLoading is true, and a fixed pump
@@ -459,6 +493,15 @@ internal static class UiShot
                 signal = (() => settingsWindow.MicListRendered,
                           () => $"MicList rendered={settingsWindow.MicListRendered}");
                 waitedOn = "settings post-layout pass (MicList)";
+            }
+            else if (window.DataContext is Views.Studio.KaraokeStudioViewModel studioVm)
+            {
+                // The Studio's own load (manifest read, waveform decode, lyrics
+                // lookup) sets this when it finishes; the stub capture sets it as
+                // it populates, so "settled" is the window being ready either way.
+                signal = (() => studioVm.LoadCompleted,
+                          () => $"studio loaded={studioVm.LoadCompleted}");
+                waitedOn = "studio load (manifest, waveform, lyrics)";
             }
             else if (window.DataContext is DiagnosticsViewModel diagVm)
             {
@@ -1049,6 +1092,141 @@ internal static class UiShot
         host.UpdateLayout();
         UiPump.Pump(150);
 
+        // --uishot-loud <live|hot|na|rack>: the channel-strip row with loudness in it.
+        // The sandbox has no capture device, so without this every strip-row capture
+        // shows an empty list and proves nothing about how three numbers sit in 102 px,
+        // or what "n/a" looks like beside them. Fixed values, no audio: this is a
+        // picture of the row's layout, not a measurement of anything.
+        //
+        //   live  two strips, both measured, one running hot on true peak
+        //   hot   the same rows with momentary at or above -9 LUFS
+        //   na    the same rows with nothing measured yet
+        //   rack  one unnamed strip, selected, for the SRC rack: the "STRIP: name" label
+        //         is 20 px of its own, and the rack's fit was proved without it
+        //
+        // It runs after the last pump, not after the settle: the 20 Hz mic tick rebuilds
+        // MicStrips from the engine's (empty) device list, so anything injected before a
+        // pump is gone by the time the frame is rendered.
+        if (Harness.Flag(args, "--uishot-loud") is { } loudState
+            && window.DataContext is MainViewModel loudVm)
+        {
+            bool rackOnly = loudState == "rack";
+            var live = new MicChannelStripViewModel(
+                "stub-a", rackOnly ? "" : "Shure SM7B (stub)", static (_, _) => { }) { Peak = 0.66, IsOpen = true };
+            if (!rackOnly && loudState != "na")
+            {
+                live.ApplyAnalysis(loudState == "hot"
+                    ? new AnalysisSnapshot(1, 0, 480, -7.4, -9.8, -12.1, true, -0.8, -1.1, -58.6, true, 11.4)
+                    : new AnalysisSnapshot(1, 0, 480, -23.0, -21.4, -19.8, true, -6.2, -6.9, -61.2, true, 12.6));
+            }
+
+            var quiet = new MicChannelStripViewModel(
+                "stub-b", "Microphone (Realtek(R) Audio)", static (_, _) => { }) { Peak = 0.12, IsOpen = true };
+            if (loudState == "live" || loudState == "hot")
+                quiet.ApplyAnalysis(new AnalysisSnapshot(2, 0, 480, -38.6, -39.2, -40.1, true, -21.4, -22.0, -64.8, true, 9.1));
+
+            loudVm.MicStrips.Clear();
+            loudVm.MicStrips.Add(live);
+            if (!rackOnly) loudVm.MicStrips.Add(quiet);
+            loudVm.HasMicStripsChanged();
+
+            // The rack shows the *selected* strip, and the selection is what puts the
+            // strip's stages in BandStrip. Same three lines the tick's SyncStripSelection
+            // does, so a capture of SRC shows the rack the operator would see.
+            live.IsSelected = true;
+            loudVm.SelectedMicStrip = live;
+            loudVm.BandStrip.Clear();
+            loudVm.BandStrip.Add(live);
+            loudVm.AreStripControlsOpen = true;
+            host.UpdateLayout();
+            Console.Out.WriteLine($"uishot: loud state={loudState} strips={loudVm.MicStrips.Count}");
+
+            // --uishot-gain <dB>: the row as it reads with the stage in. The second
+            // strip stays at 0 dB, so one frame carries both states and the sign is
+            // the thing a reader can check without knowing the colour.
+            if (Harness.Flag(args, "--uishot-gain") is { } gainText
+                && double.TryParse(gainText, NumberStyles.Float, CultureInfo.InvariantCulture, out double gainDb))
+            {
+                live.InputGainDb = gainDb;
+                host.UpdateLayout();
+                Console.Out.WriteLine($"uishot: gain {live.InputGainDb:0.0} dB on \"{live.Name}\", text \"{live.GainText}\" active {live.IsGainActive}");
+            }
+
+            // --uishot-gain-focus: Tab's landing place, drawn. A focus ring that has
+            // never been rendered is an assumption, not a state.
+            if (Harness.Flag(args, "--uishot-gain-focus") is { } which)
+            {
+                string wanted = which == "down" ? "Input gain down" : "Input gain up";
+                var peer = Descendants<System.Windows.Controls.Primitives.ButtonBase>(host)
+                    .FirstOrDefault(b => System.Windows.Automation.AutomationProperties.GetName(b) == wanted);
+                if (peer is null)
+                {
+                    Console.Out.WriteLine($"uishot: gain focus: no \"{wanted}\" in the tree");
+                }
+                else
+                {
+                    peer.Focus();
+                    System.Windows.Input.Keyboard.Focus(peer);
+                    host.UpdateLayout();
+                    Console.Out.WriteLine(
+                        $"uishot: gain focus {wanted} focused {peer.IsFocused} keyboard {peer.IsKeyboardFocused}");
+                }
+            }
+        }
+
+        // --uishot-devices <n>: n attached strips, every one named, so "the rack grows
+        // with the device count" is a measurement rather than an assumption. The SRC
+        // panel lays out one selected strip's stages, so n moves the strip list and the
+        // STRIP label, not the rack's contents; the probe lines say what that is worth
+        // in pixels, which is the only part of that sentence worth arguing about.
+        if (Harness.Flag(args, "--uishot-devices") is { } deviceText
+            && int.TryParse(deviceText, out int deviceCount)
+            && deviceCount is >= 1 and <= 8
+            && window.DataContext is MainViewModel deviceVm)
+        {
+            deviceVm.MicStrips.Clear();
+            for (int i = 1; i <= deviceCount; i++)
+            {
+                deviceVm.MicStrips.Add(new MicChannelStripViewModel(
+                    $"stub-{i}", $"Microphone {i} (stub)", static (_, _) => { })
+                    { Peak = 0.66 / i, IsOpen = true });
+            }
+            deviceVm.HasMicStripsChanged();
+
+            var first = deviceVm.MicStrips[0];
+            first.IsSelected = true;
+            deviceVm.SelectedMicStrip = first;
+            deviceVm.BandStrip.Clear();
+            deviceVm.BandStrip.Add(first);
+            deviceVm.AreStripControlsOpen = true;
+            host.UpdateLayout();
+            Console.Out.WriteLine(
+                $"uishot: devices={deviceCount} strips={deviceVm.MicStrips.Count} selected=\"{first.Name}\"");
+        }
+
+        // --uishot-rack-focus: Tab's landing place on the rack's scroll region, drawn.
+        // A focus ring that has never been rendered is an assumption, not a state, and
+        // the ring is a sibling border driven by IsKeyboardFocusWithin, so a picture is
+        // the only proof that the trigger fires.
+        if (Harness.Flag(args, "--uishot-rack-focus") != null)
+        {
+            var rack = Descendants<ScrollViewer>(host).FirstOrDefault(s => s.Name == "RackScroll");
+            if (rack is null)
+            {
+                Console.Out.WriteLine("uishot: rack focus: no RackScroll in the tree");
+            }
+            else
+            {
+                rack.Focus();
+                System.Windows.Input.Keyboard.Focus(rack);
+                host.UpdateLayout();
+                Console.Out.WriteLine(
+                    $"uishot: rack focus focused {rack.IsFocused} keyboard {rack.IsKeyboardFocused}"
+                    + $" focusable {rack.Focusable} tabstop {rack.IsTabStop}"
+                    + $" scrollable {rack.ScrollableHeight:0.0}");
+            }
+        }
+
         // Opt-in, after the settle and before the render: a pixel scan cannot tell
         // a binding that resolved to nothing from one that resolved and then laid
         // out at zero width, because both leave no glyphs behind. The visual tree
@@ -1179,9 +1357,15 @@ internal static class UiShot
         // Row heights: the shell sizes its elastic row by hand, so a capture that
         // clips has to be able to say which row lost the pixels.
         if (window is MainWindow shellWindow)
+        {
             Console.Out.WriteLine(
                 $"uishot: rows waveform={shellWindow.WaveformRow.ActualHeight:0.#}" +
                 $" ({shellWindow.WaveformRow.Height.Value:0.#}{shellWindow.WaveformRow.Height.GridUnitType})" +
+                $" deck={shellWindow.DeckBlockRow.ActualHeight:0.#}" +
+                $" deckFloor={shellWindow.DeckBlockRow.MinHeight:0.#}" +
+                $" cards={shellWindow.DeckCardsRow.ActualHeight:0.#}" +
+                $" transport={shellWindow.TransportRow.ActualHeight:0.#}" +
+                $" crossfader={shellWindow.CrossfaderRow.ActualHeight:0.#}" +
                 $" mix={shellWindow.Mixer?.ActualHeight ?? 0:0.#}" +
                 $" body={shellWindow.Mixer?.DockBody.ActualHeight ?? 0:0.#}" +
                 $" viewport={shellWindow.ShellScroll.ViewportHeight:0.#}" +
@@ -1189,6 +1373,12 @@ internal static class UiShot
                 $" pane={shellWindow.PanelHost.ActualHeight:0.#}/{shellWindow.PanelHost.Height:0.#}" +
                 $" panew={shellWindow.PanelHost.ActualWidth:0.#}" +
                 $" body={shellWindow.ShellBody.ActualHeight:0.#}");
+            if (Descendants<LibraryPanel>(shellWindow).FirstOrDefault() is { } library)
+                Console.Out.WriteLine(
+                    $"uishot: seam playlists={library.PlaylistColumn.ActualWidth:0.#}" +
+                    $" ({library.PlaylistColumn.Width.Value:0.#}{library.PlaylistColumn.Width.GridUnitType})");
+            Console.Out.WriteLine($"uishot: seams {shellWindow.SeamSnapshot()}");
+        }
         Console.Out.WriteLine(
             $"uishot: settle {settleMs}ms of {waitMs}ms budget{quietNote}, first frame {firstFrameMs}ms, waited on {waitedOn}" +
             $"{(playlistName == null ? "" : $", playlist '{playlistName}'")}" +
@@ -1640,6 +1830,20 @@ internal static class UiShot
     }
 
     /// <summary>
+    /// The real Settings window, opened the way the console opens it: the device
+    /// scan is deferred past the first paint. Times the settings load separately
+    /// because it shares the click-to-window budget with the constructor.
+    /// </summary>
+    private static Window BuildSettingsWindow()
+    {
+        var loadWatch = Stopwatch.StartNew();
+        var settings = Settings.AppSettings.Load();
+        Console.Out.WriteLine($"uishot: settings load {loadWatch.ElapsedMilliseconds}ms");
+        Console.Out.Flush();
+        return new SettingsWindow(settings, deferAudioScan: true);
+    }
+
+    /// <summary>
     /// <c>--uishot-window youtubesearch</c>: the Find on YouTube window with its
     /// results already listed.
     ///
@@ -1655,6 +1859,126 @@ internal static class UiShot
     /// starting audio in a headless capture, so it is absent from the picture
     /// rather than faked.</para>
     /// </summary>
+    private static Window CreateStudioWindowForUiShot(string[] args)
+    {
+        var settings = Settings.AppSettings.Load();
+        var metadata = Metadata.TrackMetadataStore.Open();
+        var lyrics = new Lyrics.LyricsService(settings);
+
+        // TrackEntry for the studio snapshot
+        string title = Harness.Flag(args, "--uishot-track") ?? "Around The World";
+        string artist = Harness.Flag(args, "--uishot-artist") ?? "Daft Punk";
+        string music = Harness.Flag(args, "--uishot-music") ?? @"C:\Music\Daft Punk - Around The World.mp3";
+
+        var track = new Library.TrackEntry
+        {
+            RelativeKey = "Daft Punk/Around The World",
+            RelativePath = "Daft Punk/Around The World.mp3",
+            Title = title,
+            Artist = artist,
+            Duration = TimeSpan.FromMinutes(4),
+            MusicPath = music,
+        };
+
+        var window = new Views.Studio.KaraokeStudioWindow(track, settings, metadata, lyrics);
+
+        // A real fixture on disk means the window's own load runs: real manifest
+        // read, real waveform decode, real lyrics lookup. The marks and the render
+        // are applied by the window after that load, so the picture is the product's
+        // code path. Without a file the shot is a labelled stub.
+        if (File.Exists(music))
+        {
+            window.CaptureRanges = Harness.Flag(args, "--uishot-ranges");
+            window.CaptureRender = Harness.Flag(args, "--uishot-render") != null;
+            return window;
+        }
+
+        window.SuppressLoad = true;
+        if (window.DataContext is Views.Studio.KaraokeStudioViewModel vm)
+        {
+            // Populate sample data for the shot if empty
+            if (vm.Stems.Count == 0)
+            {
+                vm.Stems.Add(new Views.Studio.StudioStemRow
+                {
+                    Variant = Library.AudioVariant.Karaoke,
+                    Kind = "karaoke",
+                    FullPath = @"C:\Music\Daft Punk - Around The World.karaoke.mp3",
+                    PathText = @"C:\Music\Daft Punk - Around The World.karaoke.mp3",
+                    Status = "ready",
+                    Model = "bs-roformer-vip",
+                    DurationText = "4:00.00",
+                });
+                vm.Stems.Add(new Views.Studio.StudioStemRow
+                {
+                    Variant = Library.AudioVariant.Vocals,
+                    Kind = "vocals",
+                    FullPath = @"C:\Music\Daft Punk - Around The World.vocals.mp3",
+                    PathText = @"C:\Music\Daft Punk - Around The World.vocals.mp3",
+                    Status = "ready",
+                    Model = "bs-roformer-vip",
+                    DurationText = "4:00.00",
+                });
+            }
+
+            if (vm.Ranges.Count == 0)
+            {
+                vm.MarkRange(15.25, 32.50);
+                vm.MarkRange(60.00, 75.80);
+            }
+
+            if (vm.LyricRows.Count == 0)
+            {
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 0,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(15.25), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(15.25),
+                    End = TimeSpan.FromSeconds(19.50),
+                });
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 1,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(19.50), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(19.50),
+                    End = TimeSpan.FromSeconds(23.75),
+                });
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 2,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(23.75), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(23.75),
+                    End = TimeSpan.FromSeconds(28.00),
+                });
+                vm.LyricRows.Add(new Views.Studio.StudioLyricRow
+                {
+                    Index = 3,
+                    Line = new Lyrics.LyricLine(TimeSpan.FromSeconds(28.00), "Around the world, around the world"),
+                    Start = TimeSpan.FromSeconds(28.00),
+                    End = TimeSpan.FromSeconds(32.50),
+                });
+            }
+
+            if (vm.Peaks.Count == 0)
+            {
+                var synthPeaks = new float[1200];
+                for (int i = 0; i < synthPeaks.Length; i++)
+                    synthPeaks[i] = (float)(0.3 + 0.5 * Math.Sin(i * 0.05) * Math.Sin(i * 0.01));
+                vm.Peaks = synthPeaks;
+                vm.DurationSeconds = 240;
+                vm.PositionSeconds = 21.3;
+            }
+
+            vm.RenderResultText = "Daft Punk - Around The World.gated.mp3 — 2 of 2 range(s) gated";
+            vm.RenderDeltaText = "RMS delta inside gated ranges: -1.4 dB (gated -22.1 dBFS vs open -20.7 dBFS)";
+            vm.RenderPercent = 100;
+            vm.RenderStatus = "done";
+            vm.StatusText = "manifest: karaoke_assets (authoritative)";
+        }
+
+        return window;
+    }
+
     private static YouTubeSearchViewModel StubYouTubeSearch(string? audition)
     {
         var vm = new YouTubeSearchViewModel(
@@ -1746,6 +2070,112 @@ internal static class UiShot
     /// and below, so a row is 34 px and a partly visible row does not count.
     /// </summary>
     /// <summary>
+    /// <c>--uishot-coach proposal|accepted|partial|dismissed</c>: seed the selected strip with
+    /// one reading that the real policy turns into a compressor proposal, show the real card,
+    /// and in the accept modes press its Accept.
+    ///
+    /// <para><b>What is real.</b> The policy, the engine's lifecycle, the guarded write and the
+    /// card are the shipped ones. The reading is injected because the harness has no capture
+    /// device feeding this strip; nothing here pretends audio went through a microphone. The
+    /// render queue has no audio thread in a uishot run, so the harness drains it by hand,
+    /// exactly what the render thread would do.</para>
+    /// </summary>
+    private static void SeedCoach(MainViewModel vm, string mode, MainWindow? window)
+    {
+        window?.SelectDockPage("strips");
+        ProposalEngine? engine = vm.EnsureCoachEngine();
+        MicMixer? mics = vm.MicBus;
+        CoachCardViewModel? card = vm.Coach;
+        string id = vm.SelectedMicStrip?.DeviceId
+                    ?? mics?.Strips.FirstOrDefault()?.DeviceId
+                    ?? "";
+        if (engine == null || mics == null || card == null || id.Length == 0)
+        {
+            Console.Out.WriteLine($"uishot: coach seeded NO (engine={engine != null} mixer={mics != null} device='{id}')");
+            return;
+        }
+
+        // A known starting point, so the proposal is the compressor's whole set rather than
+        // whatever the sandbox profile happened to hold.
+        mics.ApplyGuarded(id, new[]
+        {
+            new FieldWrite("comp.on", null, 0),
+            new FieldWrite("comp.threshold", null, -40),
+            new FieldWrite("comp.ratio", null, 8),
+            new FieldWrite("comp.attack", null, 30),
+            new FieldWrite("comp.release", null, 300),
+            new FieldWrite("comp.knee", null, 0),
+        }, null, null, null);
+        mics.Commands.Drain();
+
+        long now = Environment.TickCount64;
+        var reading = new AnalysisSnapshot(
+            version: 1, timestampMs: now, framesProcessed: 480L * 400,
+            momentaryLufs: -12, shortTermLufs: -16, integratedLufs: double.NaN,
+            integratedMeaningful: false, truePeakDbtp: -3, samplePeakDbfs: -6,
+            noiseFloorDbfs: double.NaN, noiseFloorKnown: false, crestFactorDb: 19,
+            speechFraction: 0.8, speechKnown: true,
+            gateOpenRatio: 0.7, stageStateKnown: true,
+            momentaryP95Lufs: -12, momentaryP95Known: true);
+
+        // The card follows the strip the rack has selected; a sandbox profile that names a
+        // device the host no longer has leaves nothing selected, so select it the way the
+        // mic row does before asking for the card.
+        if (!string.Equals(vm.SelectedMicDeviceId, id, StringComparison.Ordinal))
+        {
+            vm.SelectedMicDeviceId = id;
+            UiPump.Pump(30);
+        }
+
+        var stripsNow = mics.SnapshotStrips();
+        engine.Tick(id, reading);
+        vm.RefreshCoachCard();
+        UiPump.Pump(40);
+        Console.Out.WriteLine(
+            $"uishot: coach pre strips={mics.Strips.Count} snapshot={stripsNow.Count}" +
+            $" has={stripsNow.ContainsKey(id)} live={engine.LiveProposals(id).Count}" +
+            $" comp={(stripsNow.TryGetValue(id, out StripParameters stored) ? stored.Compressor.Enabled.ToString() : "?")}");
+
+        if (mode is "accepted" or "partial")
+        {
+            if (mode == "partial")
+            {
+                // The operator moved Attack between the proposal and the click. The card must
+                // report the skip by name, not call the partial write "accepted".
+                mics.ApplyGuarded(id, new[] { new FieldWrite("comp.attack", null, 25) },
+                    null, null, null);
+                mics.Commands.Drain();
+            }
+
+            _ = card.AcceptCommand.ExecuteAsync(null);
+            for (int i = 0; i < 120 && card.IsProposalMode; i++)
+            {
+                mics.Commands.Drain();
+                UiPump.Pump(10);
+            }
+        }
+        else if (mode == "dismissed")
+        {
+            card.DismissCommand.Execute(null);
+            UiPump.Pump(20);
+        }
+
+        // What the strip holds now, read from the mixer's published record: in the accept
+        // modes this is the write the card reported, not a copy of the proposal.
+        var after = mics.SnapshotStrips();
+        string comp = after.TryGetValue(id, out StripParameters live)
+            ? $"on={live.Compressor.Enabled} thr={live.Compressor.ThresholdDb} ratio={live.Compressor.Ratio}" +
+              $" atk={live.Compressor.AttackMs} rel={live.Compressor.ReleaseMs} knee={live.Compressor.KneeDb}"
+            : "?";
+
+        Console.Out.WriteLine(
+            $"uishot: coach mode={mode} device='{id}' proposal={card.IsProposalMode}" +
+            $" outcome={card.IsOutcomeMode} dismissed={card.IsDismissedMode}" +
+            $" changes={card.Changes.Count} stage={card.HasStageNote}" +
+            $" say='{card.OutcomeText}' strip[{comp}]");
+    }
+
+    /// <summary>
     /// Opt-in layout probe: the numbers a capture cannot show. "The window grew" is a
     /// statement about extents, not about drawn ink; a scrollbar is a few dark pixels
     /// at the edge of a PNG. Viewport against extent says which surface is carrying
@@ -1788,10 +2218,65 @@ internal static class UiShot
 
         foreach (var scroller in Descendants<ScrollViewer>(root))
         {
+            // Both sides of the box: a wrap panel pays for its width in height, so a
+            // height-only line cannot say whether the rack grew or the pane shrank.
             Console.Out.WriteLine(
-                $"uishot: scroll {Owner(scroller)} viewport {scroller.ViewportHeight:0.0}"
-                + $" extent {scroller.ExtentHeight:0.0} scrollable {scroller.ScrollableHeight:0.0}"
+                $"uishot: scroll {Owner(scroller)} viewport {scroller.ViewportWidth:0.0}x{scroller.ViewportHeight:0.0}"
+                + $" extent {scroller.ExtentWidth:0.0}x{scroller.ExtentHeight:0.0}"
+                + $" scrollable {scroller.ScrollableHeight:0.0}"
                 + $" bar {scroller.ComputedVerticalScrollBarVisibility}");
+        }
+
+        // A strip row that clips a switch is a width statement, not a colour one. Each
+        // cell's desire is printed beside the box it was given, so "it does not fit"
+        // names the column that asked for more than the lane had.
+        // Who sets the panel's width: the strip row's own desire is 505.5 while the
+        // lane is 623.3, so something above the row is asking for the rest.
+        foreach (var mixer in Descendants<MixerPanel>(root))
+        {
+            double panelX = mixer.TransformToAncestor((Visual)root).Transform(new Point(0, 0)).X;
+            Console.Out.WriteLine(
+                $"uishot: mixerpanel actual {mixer.ActualWidth:0.0} want {mixer.DesiredSize.Width:0.0}"
+                + $" x {panelX:0.0} right {panelX + mixer.ActualWidth:0.0}");
+
+            // Names what is wider than the panel: a section that asks for more than the
+            // dock's width drags the whole column out, and the strip row rides along.
+            int shown = 0;
+            foreach (var element in Descendants<FrameworkElement>(mixer))
+            {
+                if (shown == 12) break;
+                if (element.Visibility != Visibility.Visible) continue;
+                if (element.DesiredSize.Width <= mixer.ActualWidth + 1) continue;
+                Console.Out.WriteLine(
+                    $"uishot: wide {element.GetType().Name} \"{element.Name}\""
+                    + $" want {element.DesiredSize.Width:0.0}");
+                shown++;
+            }
+        }
+
+        foreach (var row in Descendants<RadioButton>(root)
+                     .Where(r => r.GroupName == "MicStripChoice" && r.Content is Grid))
+        {
+            var grid = (Grid)row.Content;
+            string cells = string.Join(" ", grid.Children.OfType<FrameworkElement>()
+                .OrderBy(c => Grid.GetColumn(c))
+                .Select(c => $"c{Grid.GetColumn(c)} want {c.DesiredSize.Width:0.0} at {c.ActualWidth:0.0}"));
+            ItemsControl? items = null;
+            for (DependencyObject? node = VisualTreeHelper.GetParent(row); node != null; node = VisualTreeHelper.GetParent(node))
+            {
+                if (node is ItemsControl control) { items = control; break; }
+            }
+
+            double x = row.TransformToAncestor((Visual)root).Transform(new Point(0, 0)).X;
+            double want = grid.Children.OfType<FrameworkElement>().Sum(c => c.DesiredSize.Width);
+            Console.Out.WriteLine(
+                $"uishot: striprow lane {row.ActualWidth:0.0}"
+                + $" items {items?.ActualWidth ?? double.NaN:0.0}/{items?.DesiredSize.Width ?? double.NaN:0.0}"
+                + $" x {x:0.0} right {x + row.ActualWidth:0.0}"
+                + $" root {((FrameworkElement)root).ActualWidth:0.0}"
+                + $" want {want + 22:0.0}"
+                + $" name {grid.ColumnDefinitions[0].ActualWidth:0.0}"
+                + $" {cells}");
         }
 
         foreach (var slider in Descendants<Slider>(root))

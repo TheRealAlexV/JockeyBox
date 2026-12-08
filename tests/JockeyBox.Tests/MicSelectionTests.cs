@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using JockeyBox.Audio;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Settings;
@@ -89,7 +90,7 @@ public sealed class MicSelectionTests : IDisposable
     // ---------------------------------------------------------------- selection
 
     [Fact]
-    public void Selection_survives_a_settings_reload()
+    public async Task Selection_survives_a_settings_reload()
     {
         Seed(settings =>
         {
@@ -101,12 +102,13 @@ public sealed class MicSelectionTests : IDisposable
         var vm = UiThread.Run(() => new MainViewModel());
         InstallStrips(vm, (MicA, 0.2f), (MicB, 0.2f));
         UiThread.Run(vm.InitializeMic);
+        await vm.MicRouteCompletion;
 
         Assert.Equal(MicB, vm.SelectedMicDeviceId);
     }
 
     [Fact]
-    public void Saved_but_unplugged_selection_stays_selected_and_reports_unavailable()
+    public async Task Saved_but_unplugged_selection_stays_selected_and_reports_unavailable()
     {
         Seed(settings =>
         {
@@ -118,6 +120,7 @@ public sealed class MicSelectionTests : IDisposable
         var vm = UiThread.Run(() => new MainViewModel());
         InstallStrips(vm, (MicA, 0.2f));
         UiThread.Run(vm.InitializeMic);
+        await vm.MicRouteCompletion;
 
         Assert.Equal(MissingMic, vm.SelectedMicDeviceId);
         Assert.Contains(MissingMic, vm.MicDeviceChoices.Select(c => c.Id));

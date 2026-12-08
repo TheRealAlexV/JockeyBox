@@ -337,6 +337,27 @@ internal static class DockPageProbe
 
                 line($"  dock-page {page}: ok");
             }
+
+            // The console's JOBS and LOG are tabs, not radios, and they live inside a
+            // panel now rather than in the window, so the window walk above cannot see
+            // them. Select each one here: a tab whose content template only parses when
+            // it is shown fails exactly like a page did before this probe existed.
+            foreach (var tab in Descendants(panel).OfType<TabItem>().ToArray())
+            {
+                string page = $"{name}:tab:{TabLabel(tab) ?? "unnamed"}";
+                try
+                {
+                    tab.IsSelected = true;
+                    Realize(panel);
+                }
+                catch (Exception ex)
+                {
+                    line($"  dock-page {page}: FAILED");
+                    throw Fail(page, ex);
+                }
+
+                line($"  dock-page {page}: ok");
+            }
         }
     }
 
@@ -385,6 +406,13 @@ internal static class DockPageProbe
     {
         if (tab.Header is string text && !string.IsNullOrWhiteSpace(text))
             return text.Trim().ToLowerInvariant();
+
+        // The header may be a ContentControl (or anything else carrying a string
+        // Content) rather than the literal string or a TextBlock tree; without this
+        // the DOWNLOADS tab reports as "unnamed".
+        if (tab.Header is ContentControl headerContent
+            && ContentText(headerContent) is { } contentText)
+            return contentText;
 
         if (tab.Header is DependencyObject header)
         {

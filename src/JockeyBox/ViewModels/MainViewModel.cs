@@ -3594,6 +3594,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void MakeKaraokeVocalsOnly() => EnqueueKaraoke(KaraokeTarget, KaraokeStemMode.VocalsOnly);
 
+    /// <summary>
+    /// Open the Karaoke Track Studio for the selected track.
+    /// Modeless, enabled per track, re-focuses if already open for that track.
+    /// </summary>
+    [RelayCommand]
+    private void OpenKaraokeStudioForSelected()
+    {
+        if (KaraokeTarget is not { } track) return;
+        OpenKaraokeTrackStudio(track);
+    }
+
+    /// <summary>Open the Karaoke Track Studio window for <paramref name="track"/>.</summary>
+    public void OpenKaraokeTrackStudio(TrackEntry track)
+    {
+        if (track is null) return;
+        JockeyBox.Views.Studio.KaraokeStudioWindow.OpenFor(
+            track, _settings, _trackMeta, _lyricsService, Application.Current?.MainWindow);
+    }
+
     private void EnqueueKaraoke(TrackEntry? track, KaraokeStemMode mode)
     {
         // Every refusal logs one line naming the track, so a click that does

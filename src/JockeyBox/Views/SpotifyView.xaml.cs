@@ -17,9 +17,12 @@ namespace JockeyBox.Views;
 /// </summary>
 public partial class SpotifyView : UserControl
 {
+    private bool _seamBound;
+
     public SpotifyView()
     {
         InitializeComponent();
+        Loaded += (_, _) => TryBindSeam();
     }
 
     private SpotifyViewModel? Vm => DataContext as SpotifyViewModel;
@@ -63,7 +66,54 @@ public partial class SpotifyView : UserControl
     /// </summary>
     private TrackMenuCapabilities? _caps;
 
-    private void OnViewDataContextChanged(object sender, DependencyPropertyChangedEventArgs e) => BuildSharedUi();
+    private void OnViewDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        TryBindSeam();
+        BuildSharedUi();
+    }
+
+    /// <summary>
+    /// Bind the playlist seam once the view has a view model. Called from Loaded and
+    /// from every DataContext change: the tab is hosted by the library panel, so the
+    /// context may arrive after construction. Bound once, so switching tabs cannot
+    /// reset a width the operator dragged.
+    /// </summary>
+    private void TryBindSeam()
+    {
+        if (_seamBound || DataContext is not SpotifyViewModel vm) return;
+        _seamBound = true;
+        // 150 keeps the rail usable. 420 is only the requested ceiling: the host derives
+        // the real one from its width minus the table's 346 px floor, so widening
+        // the rail can never crush the track list.
+        PlaylistSeam.BindColumn(PlaylistColumn, 150, 420, "spotify.playlists",
+                                "Resize the playlist rail", vm.SettingsRef, otherMin: 346);
+
+        // The folded rail's height. Floor 54 = the card's 12 px of border and
+        // padding, the 14 px PLAYLISTS head, the list's 4 px gap and one 24 px
+        // playlist row (Padding 8,4 over a 16 px line), so the label and a row are
+        // never cut. otherMin 136 is what the table needs under the seam: its 12 px
+        // of border and padding, the 14 px TRACKS head, the 56 px FILTER/SORT strip
+        // (22 + 4 + 22 plus its margins), the 26 px column header and one 28 px
+        // track row - the host turns that into the ceiling from the pane's height,
+        // so the seam can never push the table off the bottom. 600 is only the
+        // requested ceiling, the same way the column's 420 is.
+        PlaylistHeightSeam.BindRow(PlaylistBandRow, 54, 600, "spotify.playlists.height",
+                                   "Resize the playlist rail height", vm.SettingsRef,
+                                   otherMin: 136);
+    }
+
+    /// <summary>
+    /// Harness hook: move the folded rail seam exactly as the end of a drag would
+    /// (clamp included) and persist it. <c>--uishot-seam</c> uses it so a capture
+    /// can prove the floor and the ceiling, and a second run that the height
+    /// survived a restart.
+    /// </summary>
+    internal bool MoveSeam(string seam, double size)
+    {
+        if (seam != "spotify.playlists.height" || !_seamBound) return false;
+        PlaylistHeightSeam.MoveTo(size);
+        return true;
+    }
 
     private void BuildSharedUi()
     {

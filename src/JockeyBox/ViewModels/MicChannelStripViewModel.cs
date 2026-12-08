@@ -1,7 +1,10 @@
 using System;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
+using JockeyBox.Audio.Graph;
 using JockeyBox.Dsp;
+using JockeyBox.Dsp.Analysis;
 using JockeyBox.Dsp.Reverb;
 
 namespace JockeyBox.ViewModels;
@@ -15,16 +18,17 @@ namespace JockeyBox.ViewModels;
 /// invented: a strip that has never been touched holds <see cref="StripParameters.Neutral"/>,
 /// which is what the engine applies for a device with no stored entry.</para>
 ///
-/// <para><b>Writes.</b> A setter updates the local copy and hands the whole value to
-/// <see cref="MainViewModel.WriteStrip"/>, which posts one action on the engine's render queue -
-/// the same queue the HTTP API uses. This class never touches a filter.</para>
+/// <para><b>Writes.</b> A setter updates the local copy and hands one named field to
+/// <see cref="MainViewModel.WriteStrip"/>, which queues a single guarded write on the
+/// engine's render queue - the same path the HTTP API uses. This class never touches a
+/// filter, and never rewrites a field the user did not move.</para>
 /// </summary>
 public sealed partial class MicChannelStripViewModel : ObservableObject
 {
-    private readonly Action<string, StripParameters> _write;
+    private readonly Action<string, FieldWrite> _write;
     private StripParameters _p = StripParameters.Neutral;
 
-    public MicChannelStripViewModel(string deviceId, string name, Action<string, StripParameters> write)
+    public MicChannelStripViewModel(string deviceId, string name, Action<string, FieldWrite> write)
     {
         DeviceId = deviceId;
         _write = write;
@@ -58,6 +62,96 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
 
     partial void OnPeakChanged(double value) => OnPropertyChanged(nameof(MeterWidth));
 
+    // ---------------------------------------------------------------- loudness
+
+    /// <summary>
+    /// Momentary loudness at or above this reads as hot. A vocal sitting comfortably sits
+    /// near -15 LUFS momentary; -9 is 6 dB above that, where the next thing to happen is a
+    /// clipped consonant rather than a louder singer.
+    /// </summary>
+    private const double HotMomentaryLufs = -9.0;
+
+    /// <summary>Snapshot age past which the readout is marked stale rather than live.</summary>
+    internal const long StaleAfterMs = 2_000;
+
+    private long _analysisVersion = -1;
+
+    /// <summary>True when the shown snapshot is older than <see cref="StaleAfterMs"/>: the
+    /// numbers are the last known values, not a live reading.</summary>
+    [ObservableProperty] private bool _isAnalysisStale;
+
+    /// <summary>400 ms loudness, one decimal, or "n/a" until the analysis has a block.</summary>
+    [ObservableProperty] private string _momentaryText = LoudnessFormat.Missing;
+
+    /// <summary>3 s loudness, one decimal, or "n/a".</summary>
+    [ObservableProperty] private string _shortTermText = LoudnessFormat.Missing;
+
+    /// <summary>True peak in dBTP, one decimal, or "n/a".</summary>
+    [ObservableProperty] private string _truePeakText = LoudnessFormat.Missing;
+
+    /// <summary>True when the strip is running hot; the value also carries a "!" so the
+    /// state survives a reader who cannot tell the warning colour from the normal one.</summary>
+    [ObservableProperty] private bool _isHot;
+
+    /// <summary>The full reading, for the tooltip: the three face values plus what does not
+    /// earn space on a 110 px cell.</summary>
+    [ObservableProperty] private string _analysisTip = "No measurement yet";
+
+    /// <summary>
+    /// Take the latest published snapshot for this strip. The coach publishes once per
+    /// processed block and the UI ticks 20 times a second, so a snapshot already rendered is
+    /// skipped by its version: no string is built for a reading that has not changed.
+    /// <para>A null snapshot means the strip has not completed a block, which is a real
+    /// state (just opened, or a device with no input) and reads "n/a", never zero.</para>
+    /// </summary>
+    public void ApplyAnalysis(AnalysisSnapshot? analysis)
+    {
+        if (analysis is not { } snapshot)
+        {
+            IsAnalysisStale = false;
+            if (_analysisVersion == -1) return;
+            _analysisVersion = -1;
+            MomentaryText = ShortTermText = TruePeakText = LoudnessFormat.Missing;
+            IsHot = false;
+            AnalysisTip = "No measurement yet: this strip has not processed a block.";
+            return;
+        }
+
+        // A frozen snapshot is not a live reading. The version dedupe below would otherwise
+        // keep painting the last numbers as if they were current, which is exactly what a
+        // stopped analysis thread looks like.
+        bool stale = Environment.TickCount64 - snapshot.TimestampMs > StaleAfterMs;
+        if (stale && !IsAnalysisStale)
+        {
+            AnalysisTip = $"No fresh analysis for over {StaleAfterMs / 1000} s: this reading is not live.\n" + AnalysisTip;
+        }
+        IsAnalysisStale = stale;
+
+        if (snapshot.Version == _analysisVersion) return;
+        _analysisVersion = snapshot.Version;
+
+        IsHot = LoudnessFormat.IsNumber(snapshot.MomentaryLufs)
+            && snapshot.MomentaryLufs >= HotMomentaryLufs;
+
+        string momentary = LoudnessFormat.Number(snapshot.MomentaryLufs);
+        MomentaryText = IsHot ? momentary + "!" : momentary;
+        ShortTermText = LoudnessFormat.Number(snapshot.ShortTermLufs);
+        TruePeakText = LoudnessFormat.Number(snapshot.TruePeakDbtp);
+
+        AnalysisTip =
+            $"Loudness {LoudnessFormat.WithUnit(snapshot.MomentaryLufs, "LUFS")} momentary (400 ms)"
+            + $", {LoudnessFormat.WithUnit(snapshot.ShortTermLufs, "LUFS")} short-term (3 s)"
+            + (snapshot.IntegratedMeaningful
+                ? $", {LoudnessFormat.WithUnit(snapshot.IntegratedLufs, "LUFS")} integrated"
+                : ", integrated n/a")
+            + $"\nPeak {LoudnessFormat.WithUnit(snapshot.TruePeakDbtp, "dBTP")} true"
+            + $", {LoudnessFormat.WithUnit(snapshot.SamplePeakDbfs, "dBFS")} sample"
+            + $"\nNoise floor "
+            + (snapshot.NoiseFloorKnown ? LoudnessFormat.WithUnit(snapshot.NoiseFloorDbfs, "dBFS") : LoudnessFormat.Missing)
+            + $", crest {LoudnessFormat.WithUnit(snapshot.CrestFactorDb, "dB")}"
+            + (IsHot ? "\nHot: momentary is at or above -9 LUFS" : string.Empty);
+    }
+
     /// <summary>Take the engine's applied value. No-op when it is what we already show, so a
     /// slider drag does not get its own value written back over it mid-gesture.</summary>
     public void Apply(StripParameters parameters)
@@ -69,40 +163,83 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
 
     // ---------------------------------------------------------------- writes
 
-    private void Write(Func<StripParameters, StripParameters> edit, [CallerMemberName] string? name = null)
+    private void Write(string param, bool value, [CallerMemberName] string? name = null) =>
+        Write(param, value ? 1 : 0, name);
+
+    /// <summary>One named field: update the local copy, then queue that field alone.</summary>
+    private void Write(string param, double value, [CallerMemberName] string? name = null)
     {
-        _p = edit(_p);
-        _write(DeviceId, _p);
+        ParamDef? def = StripCatalogue.Find(param);
+        if (def == null) return;
+
+        _p = def.Set(_p, value);
+        _write(DeviceId, new FieldWrite(param, null, value));
         OnPropertyChanged(name);
     }
+
+    // ---------------------------------------------------------------- input gain
+
+    /// <summary>
+    /// Head of the chain: <c>GainStage</c> is the first stage, so this number is the first
+    /// thing the signal meets. 0 dB takes the stage out of circuit and is bit-identical to
+    /// not having it, which is why the value snaps to a 0.5 dB lattice - zero is a step the
+    /// arrows land on, not a position a drag has to hit.
+    /// </summary>
+    public double InputGainDb
+    {
+        get => _p.InputGainDb;
+        set
+        {
+            // Clamp, then land on the 0.5 grid, then take the zero detent: 0 dB is the
+            // stage out of circuit, so it has to be reachable in one step from beside it
+            // rather than only by dragging past it.
+            double stepped = Math.Clamp(value, StripParameters.MinInputGainDb, StripParameters.MaxInputGainDb);
+            stepped = Math.Round(stepped * 2, MidpointRounding.AwayFromZero) / 2;
+            if (Math.Abs(stepped) < 0.25) stepped = 0;
+            Write("in.gain", stepped);
+            OnPropertyChanged(nameof(GainText));
+            OnPropertyChanged(nameof(IsGainActive));
+        }
+    }
+
+    /// <summary>"0.0" at rest, otherwise always signed: the sign, not the colour, is what says the stage is in.</summary>
+    public string GainText => _p.InputGainDb == 0
+        ? "0.0"
+        : _p.InputGainDb.ToString("+0.0;-0.0", CultureInfo.InvariantCulture);
+
+    /// <summary>True when the stage changes the signal. Colour is the second cue here, never the only one.</summary>
+    public bool IsGainActive => _p.InputGainDb != 0;
+
+    /// <summary>One step, 0.5 dB by default; a held nudge button repeats it and the arrow keys call it.</summary>
+    public void NudgeGain(double delta) => InputGainDb = _p.InputGainDb + delta;
 
     // ---------------------------------------------------------------- bypass
 
     public bool Bypass
     {
         get => _p.MasterBypass;
-        set => Write(p => p with { MasterBypass = value });
+        set => Write("bypass", value);
     }
 
     // ---------------------------------------------------------------- EQ (10 ISO octave bands)
 
-    public double Eq31Db { get => _p.Eq.Gain31Db; set => Write(p => p with { Eq = p.Eq with { Gain31Db = value } }); }
-    public double Eq63Db { get => _p.Eq.Gain63Db; set => Write(p => p with { Eq = p.Eq with { Gain63Db = value } }); }
-    public double Eq125Db { get => _p.Eq.Gain125Db; set => Write(p => p with { Eq = p.Eq with { Gain125Db = value } }); }
-    public double Eq250Db { get => _p.Eq.Gain250Db; set => Write(p => p with { Eq = p.Eq with { Gain250Db = value } }); }
-    public double Eq500Db { get => _p.Eq.Gain500Db; set => Write(p => p with { Eq = p.Eq with { Gain500Db = value } }); }
-    public double Eq1kDb { get => _p.Eq.Gain1kDb; set => Write(p => p with { Eq = p.Eq with { Gain1kDb = value } }); }
-    public double Eq2kDb { get => _p.Eq.Gain2kDb; set => Write(p => p with { Eq = p.Eq with { Gain2kDb = value } }); }
-    public double Eq4kDb { get => _p.Eq.Gain4kDb; set => Write(p => p with { Eq = p.Eq with { Gain4kDb = value } }); }
-    public double Eq8kDb { get => _p.Eq.Gain8kDb; set => Write(p => p with { Eq = p.Eq with { Gain8kDb = value } }); }
-    public double Eq16kDb { get => _p.Eq.Gain16kDb; set => Write(p => p with { Eq = p.Eq with { Gain16kDb = value } }); }
+    public double Eq31Db { get => _p.Eq.Gain31Db; set => Write("eq.band0", value); }
+    public double Eq63Db { get => _p.Eq.Gain63Db; set => Write("eq.band1", value); }
+    public double Eq125Db { get => _p.Eq.Gain125Db; set => Write("eq.band2", value); }
+    public double Eq250Db { get => _p.Eq.Gain250Db; set => Write("eq.band3", value); }
+    public double Eq500Db { get => _p.Eq.Gain500Db; set => Write("eq.band4", value); }
+    public double Eq1kDb { get => _p.Eq.Gain1kDb; set => Write("eq.band5", value); }
+    public double Eq2kDb { get => _p.Eq.Gain2kDb; set => Write("eq.band6", value); }
+    public double Eq4kDb { get => _p.Eq.Gain4kDb; set => Write("eq.band7", value); }
+    public double Eq8kDb { get => _p.Eq.Gain8kDb; set => Write("eq.band8", value); }
+    public double Eq16kDb { get => _p.Eq.Gain16kDb; set => Write("eq.band9", value); }
 
     // ---------------------------------------------------------------- band limits
 
-    public bool HighPassOn { get => _p.HighPass.Enabled; set => Write(p => p with { HighPass = p.HighPass with { Enabled = value } }); }
-    public double HighPassHz { get => _p.HighPass.FrequencyHz; set => Write(p => p with { HighPass = p.HighPass with { FrequencyHz = value } }); }
-    public bool LowPassOn { get => _p.LowPass.Enabled; set => Write(p => p with { LowPass = p.LowPass with { Enabled = value } }); }
-    public double LowPassHz { get => _p.LowPass.FrequencyHz; set => Write(p => p with { LowPass = p.LowPass with { FrequencyHz = value } }); }
+    public bool HighPassOn { get => _p.HighPass.Enabled; set => Write("hp.on", value); }
+    public double HighPassHz { get => _p.HighPass.FrequencyHz; set => Write("hp.freq", value); }
+    public bool LowPassOn { get => _p.LowPass.Enabled; set => Write("lp.on", value); }
+    public double LowPassHz { get => _p.LowPass.FrequencyHz; set => Write("lp.freq", value); }
 
     /// <summary>
     /// Fader positions for the corners and the millisecond times. These are the only controls
@@ -209,57 +346,57 @@ public sealed partial class MicChannelStripViewModel : ObservableObject
 
     // ---------------------------------------------------------------- gate
 
-    public bool GateOn { get => _p.Gate.Enabled; set => Write(p => p with { Gate = p.Gate with { Enabled = value } }); }
-    public double GateThresholdDb { get => _p.Gate.ThresholdDb; set => Write(p => p with { Gate = p.Gate with { ThresholdDb = value } }); }
-    public double GateHysteresisDb { get => _p.Gate.HysteresisDb; set => Write(p => p with { Gate = p.Gate with { HysteresisDb = value } }); }
-    public double GateAttackMs { get => _p.Gate.AttackMs; set => Write(p => p with { Gate = p.Gate with { AttackMs = value } }); }
-    public double GateReleaseMs { get => _p.Gate.ReleaseMs; set => Write(p => p with { Gate = p.Gate with { ReleaseMs = value } }); }
-    public double GateHoldMs { get => _p.Gate.HoldMs; set => Write(p => p with { Gate = p.Gate with { HoldMs = value } }); }
-    public double GateFloorDb { get => _p.Gate.FloorDb; set => Write(p => p with { Gate = p.Gate with { FloorDb = value } }); }
+    public bool GateOn { get => _p.Gate.Enabled; set => Write("gate.on", value); }
+    public double GateThresholdDb { get => _p.Gate.ThresholdDb; set => Write("gate.threshold", value); }
+    public double GateHysteresisDb { get => _p.Gate.HysteresisDb; set => Write("gate.hysteresis", value); }
+    public double GateAttackMs { get => _p.Gate.AttackMs; set => Write("gate.attack", value); }
+    public double GateReleaseMs { get => _p.Gate.ReleaseMs; set => Write("gate.release", value); }
+    public double GateHoldMs { get => _p.Gate.HoldMs; set => Write("gate.hold", value); }
+    public double GateFloorDb { get => _p.Gate.FloorDb; set => Write("gate.floor", value); }
 
     // ---------------------------------------------------------------- compressor
 
-    public bool CompressorOn { get => _p.Compressor.Enabled; set => Write(p => p with { Compressor = p.Compressor with { Enabled = value } }); }
-    public double CompThresholdDb { get => _p.Compressor.ThresholdDb; set => Write(p => p with { Compressor = p.Compressor with { ThresholdDb = value } }); }
-    public double CompRatio { get => _p.Compressor.Ratio; set => Write(p => p with { Compressor = p.Compressor with { Ratio = value } }); }
-    public double CompAttackMs { get => _p.Compressor.AttackMs; set => Write(p => p with { Compressor = p.Compressor with { AttackMs = value } }); }
-    public double CompReleaseMs { get => _p.Compressor.ReleaseMs; set => Write(p => p with { Compressor = p.Compressor with { ReleaseMs = value } }); }
-    public double CompKneeDb { get => _p.Compressor.KneeDb; set => Write(p => p with { Compressor = p.Compressor with { KneeDb = value } }); }
-    public double CompMakeupDb { get => _p.Compressor.MakeupDb; set => Write(p => p with { Compressor = p.Compressor with { MakeupDb = value } }); }
+    public bool CompressorOn { get => _p.Compressor.Enabled; set => Write("comp.on", value); }
+    public double CompThresholdDb { get => _p.Compressor.ThresholdDb; set => Write("comp.threshold", value); }
+    public double CompRatio { get => _p.Compressor.Ratio; set => Write("comp.ratio", value); }
+    public double CompAttackMs { get => _p.Compressor.AttackMs; set => Write("comp.attack", value); }
+    public double CompReleaseMs { get => _p.Compressor.ReleaseMs; set => Write("comp.release", value); }
+    public double CompKneeDb { get => _p.Compressor.KneeDb; set => Write("comp.knee", value); }
+    public double CompMakeupDb { get => _p.Compressor.MakeupDb; set => Write("comp.makeup", value); }
 
     // ---------------------------------------------------------------- de-esser
 
-    public bool DeEsserOn { get => _p.DeEsser.Enabled; set => Write(p => p with { DeEsser = p.DeEsser with { Enabled = value } }); }
-    public double DeEsserFrequencyHz { get => _p.DeEsser.FrequencyHz; set => Write(p => p with { DeEsser = p.DeEsser with { FrequencyHz = value } }); }
-    public double DeEsserThresholdDb { get => _p.DeEsser.ThresholdDb; set => Write(p => p with { DeEsser = p.DeEsser with { ThresholdDb = value } }); }
-    public double DeEsserRatio { get => _p.DeEsser.Ratio; set => Write(p => p with { DeEsser = p.DeEsser with { Ratio = value } }); }
-    public double DeEsserAttackMs { get => _p.DeEsser.AttackMs; set => Write(p => p with { DeEsser = p.DeEsser with { AttackMs = value } }); }
-    public double DeEsserReleaseMs { get => _p.DeEsser.ReleaseMs; set => Write(p => p with { DeEsser = p.DeEsser with { ReleaseMs = value } }); }
-    public double DeEsserMaxReductionDb { get => _p.DeEsser.MaxReductionDb; set => Write(p => p with { DeEsser = p.DeEsser with { MaxReductionDb = value } }); }
-    public double DeEsserSidechainLowHz { get => _p.DeEsser.SidechainLowHz; set => Write(p => p with { DeEsser = p.DeEsser with { SidechainLowHz = value } }); }
-    public double DeEsserSidechainHighHz { get => _p.DeEsser.SidechainHighHz; set => Write(p => p with { DeEsser = p.DeEsser with { SidechainHighHz = value } }); }
+    public bool DeEsserOn { get => _p.DeEsser.Enabled; set => Write("deess.on", value); }
+    public double DeEsserFrequencyHz { get => _p.DeEsser.FrequencyHz; set => Write("deess.split", value); }
+    public double DeEsserThresholdDb { get => _p.DeEsser.ThresholdDb; set => Write("deess.threshold", value); }
+    public double DeEsserRatio { get => _p.DeEsser.Ratio; set => Write("deess.amount", value); }
+    public double DeEsserAttackMs { get => _p.DeEsser.AttackMs; set => Write("deess.attack", value); }
+    public double DeEsserReleaseMs { get => _p.DeEsser.ReleaseMs; set => Write("deess.release", value); }
+    public double DeEsserMaxReductionDb { get => _p.DeEsser.MaxReductionDb; set => Write("deess.maxred", value); }
+    public double DeEsserSidechainLowHz { get => _p.DeEsser.SidechainLowHz; set => Write("deess.sidechain.low", value); }
+    public double DeEsserSidechainHighHz { get => _p.DeEsser.SidechainHighHz; set => Write("deess.sidechain.high", value); }
 
     // ---------------------------------------------------------------- limiter
 
-    public bool LimiterOn { get => _p.Limiter.Enabled; set => Write(p => p with { Limiter = p.Limiter with { Enabled = value } }); }
-    public double LimiterCeilingDb { get => _p.Limiter.CeilingDb; set => Write(p => p with { Limiter = p.Limiter with { CeilingDb = value } }); }
-    public double LimiterReleaseMs { get => _p.Limiter.ReleaseMs; set => Write(p => p with { Limiter = p.Limiter with { ReleaseMs = value } }); }
+    public bool LimiterOn { get => _p.Limiter.Enabled; set => Write("limiter.on", value); }
+    public double LimiterCeilingDb { get => _p.Limiter.CeilingDb; set => Write("limiter.ceiling", value); }
+    public double LimiterReleaseMs { get => _p.Limiter.ReleaseMs; set => Write("limiter.release", value); }
 
     // ---------------------------------------------------------------- reverb send
 
-    public bool ReverbOn { get => _p.Reverb.On; set => Write(p => p with { Reverb = p.Reverb with { On = value } }); }
-    public double ReverbSize { get => _p.Reverb.Size; set => Write(p => p with { Reverb = p.Reverb with { Size = value } }); }
-    public double ReverbWet { get => _p.Reverb.Wet; set => Write(p => p with { Reverb = p.Reverb with { Wet = value } }); }
+    public bool ReverbOn { get => _p.Reverb.On; set => Write("rev.on", value); }
+    public double ReverbSize { get => _p.Reverb.Size; set => Write("rev.size", value); }
+    public double ReverbWet { get => _p.Reverb.Wet; set => Write("rev.wet", value); }
 
     // ---------------------------------------------------------------- pitch shifter
 
-    public bool PitchShiftOn { get => _p.PitchShift.On; set => Write(p => p with { PitchShift = p.PitchShift with { On = value } }); }
-    public double PitchShiftSemitones { get => _p.PitchShift.Semitones; set => Write(p => p with { PitchShift = p.PitchShift with { Semitones = value } }); }
+    public bool PitchShiftOn { get => _p.PitchShift.On; set => Write("pitch.on", value); }
+    public double PitchShiftSemitones { get => _p.PitchShift.Semitones; set => Write("pitch.semitones", value); }
 
     // ---------------------------------------------------------------- noise suppression
 
-    public bool NoiseSuppressionOn { get => _p.Noise.Enabled; set => Write(p => p with { Noise = p.Noise with { Enabled = value } }); }
-    public double NoiseSuppressionMix { get => _p.Noise.Mix; set => Write(p => p with { Noise = p.Noise with { Mix = value } }); }
+    public bool NoiseSuppressionOn { get => _p.Noise.Enabled; set => Write("denoise.on", value); }
+    public double NoiseSuppressionMix { get => _p.Noise.Mix; set => Write("denoise.mix", value); }
 
     // ---------------------------------------------------------------- reset to neutral
 

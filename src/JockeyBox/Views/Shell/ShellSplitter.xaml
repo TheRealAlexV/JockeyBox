@@ -1,0 +1,56 @@
+<UserControl x:Class="JockeyBox.Views.Shell.ShellSplitter"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Name="Root" Focusable="False">
+    <!-- One splitter for every seam in the shell. A Thumb, not a GridSplitter, for
+         the same reason the dock width uses one: the host knows the row/column it
+         resizes and the clamp that row may take, and a GridSplitter would need the
+         seam expressed as two star definitions rather than a fixed row and a spare.
+
+         The hit area is the whole 12 px bar - the visible rule inside it is 2 px -
+         so the target is the size of the gap it replaces, not a hairline the pointer
+         has to find. Keyboard: focusable, arrow keys move it, Shift for one pixel. -->
+    <UserControl.Resources>
+        <ControlTemplate x:Key="HorizontalBar" TargetType="Thumb">
+            <Border Background="Transparent">
+                <Border x:Name="Grip" Height="2" CornerRadius="1"
+                        HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                        Background="{StaticResource BorderBrush}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Grip" Property="Background"
+                            Value="{StaticResource TextDimBrush}"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Grip" Property="Background"
+                            Value="{StaticResource AccentABrush}"/>
+                    <Setter TargetName="Grip" Property="Height" Value="3"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+
+        <ControlTemplate x:Key="VerticalBar" TargetType="Thumb">
+            <Border Background="Transparent">
+                <Border x:Name="Grip" Width="2" CornerRadius="1"
+                        HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                        Background="{StaticResource BorderBrush}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Grip" Property="Background"
+                            Value="{StaticResource TextDimBrush}"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Grip" Property="Background"
+                            Value="{StaticResource AccentABrush}"/>
+                    <Setter TargetName="Grip" Property="Width" Value="3"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+    </UserControl.Resources>
+
+    <Thumb x:Name="Handle" Focusable="True" IsTabStop="True" Cursor="SizeNS"
+           Template="{StaticResource HorizontalBar}"
+           DragDelta="OnDragDelta" DragCompleted="OnDragCompleted" KeyDown="OnKeyDown"/>
+</UserControl>

@@ -34,7 +34,7 @@ namespace JockeyBox.Tests;
 public class ShellDockPanelHostTests
 {
     // The library's real numbers: 545 px opened, 300 px floor. The ceiling is derived
-    // (window width - 855), which is the rule under test.
+    // (window width - 740), which is the rule under test.
     private const double LibraryWidth = 545;
     private const double LibraryFloor = 300;
     private const double OtherWidth = 420;
@@ -136,12 +136,12 @@ public class ShellDockPanelHostTests
         {
             var fixture = new Fixture();
 
-            // 1040 - 855 = 185, below the 300 floor, so the floor wins.
+            // 1040 - 740 = 300, exactly the 300 floor, so the floor wins.
             var narrow = fixture.NewHost(availableWidth: 1040);
             narrow.Show(ShellPanelId.Library);
             Assert.Equal(LibraryFloor, narrow.Width);
 
-            // 1400 - 855 = 545, exactly the library's own default.
+            // 1400 - 740 = 660, so the default 545 opens unclamped and has headroom.
             var wide = fixture.NewHost(availableWidth: 1400);
             wide.Show(ShellPanelId.Library);
             Assert.Equal(LibraryWidth, wide.Width);
@@ -240,7 +240,7 @@ public class ShellDockPanelHostTests
                 host.Show(ShellPanelId.Library);
 
                 // The operator's drag: width then the thumb's completion, which is what
-                // persists it. 480 sits inside [300, 545] at a 1400-wide shell, so the
+                // persists it. 480 sits inside [300, 660] at a 1400-wide shell, so the
                 // number stored is the number reopened, not a clamped one.
                 host.Width = 480;
                 host.Splitter.RaiseEvent(
@@ -255,12 +255,12 @@ public class ShellDockPanelHostTests
                 Assert.Equal(480, reopened.Width);
 
                 // Outside [floor, ceiling] a stored width is clamped, never trusted:
-                // 1400 - 855 = 545 is the ceiling here.
+                // 1400 - 740 = 660 is the ceiling here.
                 reloaded.Panel(ShellPanelId.Library).Width = 5000;
                 reloaded.Save();
                 var tooWide = fixture.NewHost(AppSettings.TryLoad()!, availableWidth: 1400);
                 tooWide.Show(ShellPanelId.Library);
-                Assert.Equal(LibraryWidth, tooWide.Width);
+                Assert.Equal(660, tooWide.Width);
 
                 var wideSettings = AppSettings.TryLoad()!;
                 wideSettings.Panel(ShellPanelId.Library).Width = 100;
@@ -304,31 +304,34 @@ public class ShellDockPanelHostTests
                 Assert.IsType<Thumb>(host.Splitter);
                 Assert.Equal(LibraryWidth, host.Width);
 
-                // Dragging right narrows the dock, because the splitter sits on the
-                // inner edge: 545 - 40 = 505, inside [300, 545].
+                // Dragging right widens the dock: the splitter is on the panel's right
+                // (inner) edge and the host is anchored left, so 545 + 40 = 585, inside
+                // [300, 660].
                 host.Splitter.RaiseEvent(Drag(40));
-                Assert.Equal(505, host.Width);
+                Assert.Equal(585, host.Width);
 
-                // A drag past the ceiling is clamped to it (1400 - 855 = 545), not
-                // stored: the centre keeps its floor.
+                // Dragging left narrows it, and past the floor (300) the drag is
+                // clamped there, not stored.
                 host.Splitter.RaiseEvent(Drag(-500));
-                Assert.Equal(LibraryWidth, host.Width);
-
-                // And past the floor likewise (300).
-                host.Splitter.RaiseEvent(Drag(2000));
                 Assert.Equal(LibraryFloor, host.Width);
 
-                // A real drag ends on the floor here; the width it reached is the one
-                // the next launch opens at.
+                // Past the derived ceiling likewise: 1400 - 740 = 660, which is the
+                // centre's floor (CentreFloor) subtracted from the window, not a fixed
+                // number. 300 + 2000 clamps to 660.
+                host.Splitter.RaiseEvent(Drag(2000));
+                Assert.Equal(660, host.Width);
+
+                // A real drag ends just below the ceiling; the width it reached is the
+                // one the next launch opens at.
                 host.Splitter.RaiseEvent(Drag(-20));
-                Assert.Equal(320, host.Width);
+                Assert.Equal(640, host.Width);
                 host.Splitter.RaiseEvent(
                     new DragCompletedEventArgs(0, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
-                Assert.Equal(320, AppSettings.TryLoad()!.Panel(ShellPanelId.Library).Width);
+                Assert.Equal(640, AppSettings.TryLoad()!.Panel(ShellPanelId.Library).Width);
 
                 var reopened = fixture.NewHost(AppSettings.TryLoad()!, availableWidth: 1400);
                 reopened.Show(ShellPanelId.Library);
-                Assert.Equal(320, reopened.Width);
+                Assert.Equal(640, reopened.Width);
             });
         }
         finally

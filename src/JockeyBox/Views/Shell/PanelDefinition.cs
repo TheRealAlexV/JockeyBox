@@ -56,19 +56,19 @@ public static class PanelCatalog
     /// number here rather than at whatever the dock happens to default to.</summary>
     private const double MixDefaultWidth = 420;
 
-    /// <summary>Below this the four page radios and the strip faders collide: STRIPS,
-    /// SOUNDBOARD, CUES and JOBS plus their padding need 300, and the strip fader
-    /// column needs 20 more to stay draggable.</summary>
+    /// <summary>Below this the three page radios and the strip faders collide: STRIPS,
+    /// SOUNDBOARD and CUES plus their padding need 300, and the strip fader column
+    /// needs 20 more to stay draggable.</summary>
     private const double MixMinWidth = 320;
 
-    /// <summary>The four rail sections (ROUTE, SRC, VIRT, DEV) opened inside a 400 px
+    /// <summary>The rail sections (ROUTE, SRC, VIRT, DEV, ACT) opened inside a 400 px
     /// flyout clamped to 360..420. 420 is what they were always trying to be, and the
     /// dock's splitter is the way to ask for less.</summary>
     private const double RailPanelDefaultWidth = 420;
 
     /// <summary>The dock's own floor for everything that is not the library. The
     /// flyout's 360 was the region's clamp, not the content's need: the widest thing
-    /// in any of the four is the strip rack's 244 px band plus its padding.</summary>
+    /// in any of them is the strip rack's 244 px band plus its padding.</summary>
     private const double RailPanelMinWidth = 320;
     /// <summary>
     /// The production panel set, in the order the shell offers them. This is a value
@@ -154,5 +154,17 @@ public static class PanelCatalog
             RailPanelMinWidth,
             AllowsPopOut: true,
             () => new DevicesPanel()),
+
+        // The activity console, lifted out of the mixer's fourth page. Same width as
+        // the rail sections beside it: the job rows and the detail pane were drawn
+        // against the mixer's 420, so it opens at that and the splitter does the rest.
+        new PanelDefinition(
+            ShellPanelId.Activity,
+            "ACTIVITY",
+            "Activity panel: jobs, downloads and the log",
+            RailPanelDefaultWidth,
+            RailPanelMinWidth,
+            AllowsPopOut: true,
+            () => new ActivityPanel()),
     };
 }

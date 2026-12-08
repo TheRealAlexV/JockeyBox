@@ -30,7 +30,7 @@ namespace JockeyBox.Data;
 public sealed class JockeyBoxDatabase : IDisposable
 {
     /// <summary>Latest schema version this build understands.</summary>
-    public const int SchemaVersion = 7;
+    public const int SchemaVersion = 8;
 
     private const string AppFolderName = "JockeyBox";
     private const string DatabaseFileName = "library.db";
@@ -148,6 +148,15 @@ public sealed class JockeyBoxDatabase : IDisposable
                 // version bump on a file that already ran v1. Idempotent.
                 EnsureColumn(conn, "playlists", "content_hash", "TEXT NOT NULL DEFAULT ''");
                 EnsureColumn(conn, "playlist_items", "source", "INTEGER NOT NULL DEFAULT 0");
+
+                // v8: render provenance on karaoke_assets. SQLite has no
+                // "ADD COLUMN IF NOT EXISTS", so these go through the same
+                // guarded helper as the v1 repairs above.
+                EnsureColumn(conn, "karaoke_assets", "model", "TEXT");
+                EnsureColumn(conn, "karaoke_assets", "source_hash", "TEXT");
+                EnsureColumn(conn, "karaoke_assets", "settings_json", "TEXT");
+                EnsureColumn(conn, "karaoke_assets", "status", "TEXT");
+                EnsureColumn(conn, "karaoke_assets", "duration_ms", "INTEGER NOT NULL DEFAULT 0");
 
                 return 0;
             });
@@ -400,6 +409,7 @@ public sealed class JockeyBoxDatabase : IDisposable
         5 => Migration5PlaylistOrder,
         6 => Migration6HotCues,
         7 => Migration7PairHotCues,
+        8 => Migration8KaraokeAssets,
         _ => throw new ArgumentOutOfRangeException(nameof(version), version, "No such migration"),
     };
 
@@ -663,5 +673,22 @@ public sealed class JockeyBoxDatabase : IDisposable
             UNIQUE (track_id_a, track_id_b, slot)
         );
         CREATE INDEX IF NOT EXISTS ix_pair_hot_cues_pair ON pair_hot_cues(track_id_a, track_id_b);
+        """;
+
+    /// <summary>
+    /// v8: <c>karaoke_assets</c> becomes the authority for which stems exist
+    /// (render model, source hash, settings, status, duration) instead of a
+    /// table nobody read.
+    ///
+    /// <para><b>Why the columns are not here</b>: SQLite's <c>ALTER TABLE</c>
+    /// has no <c>ADD COLUMN IF NOT EXISTS</c>, and the migration loop only runs
+    /// a step once. The five columns are added by the guarded
+    /// <c>EnsureColumn</c> calls after the loop, which is idempotent on every
+    /// start and also repairs a file whose step half-applied. This step exists
+    /// to advance <c>user_version</c>; it deliberately rewrites no row and
+    /// keeps the existing <c>(track_id, kind)</c> primary key.</para>
+    /// </summary>
+    private const string Migration8KaraokeAssets = """
+        -- v8: karaoke_assets columns are added by EnsureColumn in Initialize.
         """;
 }

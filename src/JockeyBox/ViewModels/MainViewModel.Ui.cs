@@ -135,6 +135,13 @@ public sealed class TrackMenuCapabilities : ObservableObject
     public ICommand? MakeKaraokeVocalsOnly { get; init; }
 
     /// <summary>
+    /// Open the Karaoke Track Studio for the selected track (Wave 3).
+    /// Bound at the top of the Make Karaoke Version submenu.
+    /// </summary>
+    public ICommand? OpenKaraokeStudio { get; init; }
+    public bool CanOpenKaraokeStudio => OpenKaraokeStudio is not null;
+
+    /// <summary>
     /// The karaoke pair actions (instrumental on A, original on B). Set only by a
     /// surface that has library rows; a remote row cannot express a pair, so those
     /// surfaces leave these null and the rows stay out of their menu.
@@ -343,6 +350,7 @@ public partial class MainViewModel
             MakeKaraoke = MakeKaraokeInstrumentalCommand,
             MakeKaraokeKeepBacking = MakeKaraokeKeepBackingCommand,
             MakeKaraokeVocalsOnly = MakeKaraokeVocalsOnlyCommand,
+            OpenKaraokeStudio = OpenKaraokeStudioForSelectedCommand,
             ShowInExplorer = RevealInExplorerCommand,
             AlignLyrics = AlignSelectedLyricsCommand,
         };

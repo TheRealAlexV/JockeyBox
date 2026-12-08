@@ -1,4 +1,5 @@
 using System.Globalization;
+using JockeyBox.Library;
 
 namespace JockeyBox.Data;
 
@@ -109,6 +110,17 @@ public static class LibraryBoot
             }
 
             var snapshot = PublishSnapshot(db);
+
+            // v8: fill karaoke_assets from the filenames the library already has,
+            // then make the manifest the discovery authority. This walk is
+            // stat-dominated (1-3 s on a warm SSD, tens of seconds on a cold
+            // network share), so it must not block startup before the window
+            // exists: queue it for after the first render. Until it completes,
+            // KaraokeNaming.ManifestLookup stays null and filename discovery
+            // applies, exactly as it did before v8.
+            var assets = new KaraokeAssetRepository(db);
+            QueueKaraokeBackfill(db, assets);
+
             started.Stop();
 
             var report = new LibraryBootReport
@@ -209,10 +221,42 @@ public static class LibraryBoot
                value != diskStamp;
     }
 
-    private static int ReadSchema(JockeyBoxDatabase db) => db.Read(conn =>
-        Convert.ToInt32(JockeyBoxDatabase.Scalar(conn, "PRAGMA user_version;")));
+    /// <summary>
+    /// Run the v8 karaoke_assets backfill off the startup path. Queued at
+    /// ContextIdle so the window's first render happens first, then handed to
+    /// the thread pool. Until it finishes, filename discovery applies.
+    /// The upserts are idempotent and the guard makes a second instance a no-op,
+    /// so two concurrent boots need no lock they would fight over.
+    /// </summary>
+    private static void QueueKaraokeBackfill(JockeyBoxDatabase db, KaraokeAssetRepository assets)
+    {
+        void Start() => _ = System.Threading.Tasks.Task.Run(() => RunKaraokeBackfill(db, assets));
 
-    /// <summary>Row count of one table; 0 when the table is absent.</summary>
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null)
+            Start();
+        else
+            dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(Start));
+    }
+
+    private static void RunKaraokeBackfill(JockeyBoxDatabase db, KaraokeAssetRepository assets)
+    {
+        try
+        {
+            var backfilled = KaraokeAssetBackfill.Run(db, assets);
+            if (backfilled > 0) Tools.Log.Info($"karaoke assets: backfilled {backfilled} legacy stems");
+            KaraokeNaming.ManifestLookup = assets.KindsForPath;
+        }
+        catch (Exception ex)
+        {
+            // A stem row must never take the library down: without the lookup,
+            // discovery stays on filenames exactly as before v8.
+            Tools.Log.Warn($"karaoke assets: backfill failed ({ex.Message}); discovery stays on filenames");
+        }
+    }
+
+    private static int ReadSchema(JockeyBoxDatabase db) => db.Read(conn =>
+        Convert.ToInt32(JockeyBoxDatabase.Scalar(conn, "PRAGMA user_version;")));    /// <summary>Row count of one table; 0 when the table is absent.</summary>
     private static int Count(JockeyBoxDatabase db, string table)
     {
         try
