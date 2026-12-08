@@ -102,6 +102,24 @@ public sealed class DualDeckTransport : IDisposable
     private string? _appliedMicLog;
 
     /// <summary>
+    /// Serialises mic-strip builds. One async loop drains <see cref="_pendingMicApply"/>; a
+    /// request that arrives while a build is running replaces the pending one instead of
+    /// starting a second set of strips, so one Apply (or three) can never open two ASIO clients.
+    /// </summary>
+    private readonly object _micApplyGate = new();
+    private MicApplyRequest? _pendingMicApply;
+    private bool _micApplyRunning;
+    private TaskCompletionSource<bool>? _micApplyCompletion;
+
+    /// <summary>Immutable device parameters, captured before any work leaves the caller's thread.</summary>
+    private sealed record MicStripRequest(string DeviceId, float Volume, bool Muted, bool Monitor,
+                                         bool AecEnabled);
+
+    /// <summary>One apply request, detached from the mutable <see cref="AppSettings"/>.</summary>
+    private sealed record MicApplyRequest(IReadOnlyList<MicStripRequest> Devices, bool MixerEnabled,
+                                          bool SoundboardFollowsMain);
+
+    /// <summary>
     /// Build the transport around two channels the ViewModel has already created.
     /// Outputs are opened on a background task: a slow USB interface must not
     /// delay the window. <paramref name="grid"/> is the optional BPM/beat source
@@ -317,8 +335,19 @@ public sealed class DualDeckTransport : IDisposable
     /// (<see cref="AppSettings.MicAutoSelected"/>); after that an empty list means
     /// None. A saved device that is unplugged stays saved and is skipped, it is
     /// never silently replaced.</para>
+    ///
+    /// <para>Returns at once; use <see cref="ApplyMicSettingsAsync"/> to know when the
+    /// background build finished. Nothing here may block the caller on the ASIO owner.</para>
     /// </summary>
-    public void ApplyMicSettings(AppSettings settings)
+    public void ApplyMicSettings(AppSettings settings) => _ = ApplyMicSettingsAsync(settings);
+
+    /// <summary>
+    /// Queue an apply and return at once; the returned task completes when the build has
+    /// finished (including any request that coalesced into the same run). Device strips are
+    /// constructed on a background task because an ASIO <c>Init</c> can block for seconds;
+    /// the UI thread only captures the settings and hands over.
+    /// </summary>
+    public Task ApplyMicSettingsAsync(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -344,14 +373,80 @@ public sealed class DualDeckTransport : IDisposable
             }
         }
 
+        // Copy everything the background build needs now, on this thread: the pool must
+        // never read the caller's mutable settings object (same rule as the route apply).
+        var snapshot = new MicApplyRequest(
+            devices.Select(d => new MicStripRequest(d.DeviceId, d.Volume, d.Muted, d.Monitor, d.AecEnabled))
+                   .ToArray(),
+            settings.MixerEnabled,
+            settings.SoundboardFollowsMain);
+
+        lock (_micApplyGate)
+        {
+            // A later request replaces an unconsumed one; the running loop picks the latest.
+            _pendingMicApply = snapshot;
+            if (_micApplyRunning) return _micApplyCompletion!.Task;
+
+            _micApplyRunning = true;
+            _micApplyCompletion = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = Task.Run(RunMicApplyLoop);
+            return _micApplyCompletion.Task;
+        }
+    }
+
+    /// <summary>
+    /// Drains apply requests one at a time on a pool thread. A second Apply that lands while
+    /// one build is in flight does not start a second build: it replaces the pending request,
+    /// and the device-id check below then reuses the strips the first build made.
+    /// </summary>
+    private void RunMicApplyLoop()
+    {
+        while (true)
+        {
+            MicApplyRequest? request;
+            lock (_micApplyGate)
+            {
+                request = _pendingMicApply;
+                _pendingMicApply = null;
+                if (request == null)
+                {
+                    _micApplyRunning = false;
+                    _micApplyCompletion!.TrySetResult(true);
+                    _micApplyCompletion = null;
+                    return;
+                }
+            }
+
+            try
+            {
+                ApplyMicRequest(request);
+            }
+            catch (Exception ex)
+            {
+                // A strip's own open failure is caught in MicStrip and leaves it silent; this
+                // is the last-resort line so one bad apply cannot kill the loop.
+                Log.Error("mic route apply failed", ex);
+            }
+        }
+    }
+
+    private void ApplyMicRequest(MicApplyRequest request)
+    {
+        var devices = request.Devices;
+
         string idsKey = string.Join("|", devices.Select(d => d.DeviceId));
         if (!string.Equals(idsKey, _appliedMicIds, StringComparison.Ordinal))
         {
+            // Recorded before the build so a request that arrives while a driver is opening
+            // does not build the same set a second time.
             _appliedMicIds = idsKey;
 
             // Swap then dispose: the render thread reads the array reference once
             // per block, so it either sees the old set or the new one, never a
-            // half-replaced collection.
+            // half-replaced collection. A strip that fails or times out is caught in
+            // its constructor and stays in the set reading silence, so it never holds
+            // up the engine or the rest of the list.
             var strips = new List<MicStrip>(devices.Count);
             foreach (var device in devices) strips.Add(new MicStrip(device.DeviceId));
             Engine.Mics.SetStrips(strips);
@@ -368,14 +463,14 @@ public sealed class DualDeckTransport : IDisposable
             current[i].AecEnabled = devices[i].AecEnabled;
         }
 
-        Engine.SoundboardFollowsMain = settings.SoundboardFollowsMain;
+        Engine.SoundboardFollowsMain = request.SoundboardFollowsMain;
 
         // The master gate and the per-device strips are stored, not live: without this
         // the toggle only reached the engine at startup. Reuse the startup loader so the
         // attached strips re-read their stored parameters, the new gate reaches them, and
         // the ledger re-aligns (an enabled strip can bring a limiter into the chain).
         // Never saves: this is the apply path, not the edit path.
-        Engine.Mics.LoadStoredSettings(AppPaths.Home, settings.MixerEnabled);
+        Engine.Mics.LoadStoredSettings(AppPaths.Home, request.MixerEnabled);
 
         LogMicRoute(current);
     }
@@ -991,7 +1086,12 @@ public sealed class DualDeckTransport : IDisposable
             // The voice path is independent of the output route: a mic with no
             // program bus is silent, and a mic device that vanished degrades to
             // silence instead of stopping the music.
-            ApplyMicSettings(settings);
+            //
+            // Awaited so the strip set exists before Ready: an ASIO strip is only
+            // handed to the mixer after its device finished opening (or failed and
+            // became a silent strip). The acquire itself is on the pool thread, so
+            // a slow driver cannot freeze a window here.
+            await ApplyMicSettingsAsync(settings).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

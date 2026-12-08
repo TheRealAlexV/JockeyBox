@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using JockeyBox.Audio;
 using JockeyBox.Audio.Coach;
 using JockeyBox.Audio.Endpoints;
@@ -400,7 +401,7 @@ public sealed class AecStageTests
     /// lands on the wrong one, with the JSON round-trip test still green.
     /// </summary>
     [Fact]
-    public void Aec_setting_reaches_the_matching_mic_strip()
+    public async Task Aec_setting_reaches_the_matching_mic_strip()
     {
         var devices = new DeviceService();
         using var transport = new DualDeckTransport(
@@ -422,7 +423,7 @@ public sealed class AecStageTests
             // AecEnabled absent, as in a record written before the member existed.
         });
 
-        transport.ApplyMicSettings(settings);
+        await transport.ApplyMicSettingsAsync(settings);
 
         var strips = transport.Engine.Mics.Strips;
         Assert.Equal(2, strips.Count);

@@ -36,16 +36,20 @@ public sealed class AsioDriverRegistry : IDisposable
 
     private sealed class Entry
     {
-        public Entry(AsioOut device, int sourceChannels, int framesPerBuffer)
+        public Entry(AsioOut device, int sourceChannels, int framesPerBuffer, int sampleRate)
         {
             Device = device;
             SourceChannels = sourceChannels;
             FramesPerBuffer = framesPerBuffer;
+            SampleRate = sampleRate;
         }
 
         public AsioOut Device { get; }
         public int SourceChannels { get; }
         public int FramesPerBuffer { get; }
+
+        /// <summary>The rate the driver actually runs at (reported, never assumed).</summary>
+        public int SampleRate { get; }
         public int References { get; set; }
     }
 
@@ -67,9 +71,11 @@ public sealed class AsioDriverRegistry : IDisposable
     /// registry has a chance to hand the device to anyone else.
     ///
     /// <para>Blocks for at most <see cref="AsioOwnership.DefaultTimeoutMs"/>. Never call this on
-    /// the UI or render thread.</para>
+    /// the UI or render thread. <paramref name="sampleRate"/> is the rate the driver reported at
+    /// init, which is not necessarily the rate the engine requested.</para>
     /// </summary>
-    public AsioOut Acquire(string driverName, out int sourceChannels, out int framesPerBuffer)
+    public AsioOut Acquire(string driverName, out int sourceChannels, out int framesPerBuffer,
+                           out int sampleRate)
     {
         if (string.IsNullOrWhiteSpace(driverName))
         {
@@ -84,6 +90,7 @@ public sealed class AsioDriverRegistry : IDisposable
                 joined.References++;
                 sourceChannels = joined.SourceChannels;
                 framesPerBuffer = joined.FramesPerBuffer;
+                sampleRate = joined.SampleRate;
                 return joined.Device;
             }
         }
@@ -102,6 +109,7 @@ public sealed class AsioDriverRegistry : IDisposable
                     raced.References++;
                     sourceChannels = raced.SourceChannels;
                     framesPerBuffer = raced.FramesPerBuffer;
+                    sampleRate = raced.SampleRate;
                     return raced.Device;
                 }
             }
@@ -137,10 +145,12 @@ public sealed class AsioDriverRegistry : IDisposable
                     throw new ObjectDisposedException(nameof(AsioDriverRegistry));
                 }
 
-                var entry = new Entry(opened.Device, opened.Channels, opened.FramesPerBuffer) { References = 1 };
+                var entry = new Entry(opened.Device, opened.Channels, opened.FramesPerBuffer,
+                                      opened.SampleRate) { References = 1 };
                 _entries.Add(driverName, entry);
                 sourceChannels = entry.SourceChannels;
                 framesPerBuffer = entry.FramesPerBuffer;
+                sampleRate = entry.SampleRate;
                 return entry.Device;
             }
         }

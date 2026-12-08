@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Tools;
@@ -42,8 +43,12 @@ internal sealed class AsioOwnership : IDisposable
     /// <summary>Upper bound on any control-plane call. Never wait unbounded on a UI thread.</summary>
     public const int DefaultTimeoutMs = 10_000;
 
-    /// <summary>A driver opened on the owner: its device plus the facts read once at open.</summary>
-    public sealed record OpenedDriver(AsioOut Device, int Channels, int FramesPerBuffer);
+    /// <summary>
+    /// A driver opened on the owner: its device plus the facts read once at open.
+    /// <see cref="SampleRate"/> is the rate the driver actually runs at, read after
+    /// init - it need not match the rate the engine asked for.
+    /// </summary>
+    public sealed record OpenedDriver(AsioOut Device, int Channels, int FramesPerBuffer, int SampleRate);
 
     private readonly BlockingCollection<Action> _queue = new(new ConcurrentQueue<Action>());
 
@@ -244,8 +249,9 @@ internal sealed class AsioOwnership : IDisposable
                 device.Play();
 
                 int framesPerBuffer = device.FramesPerBuffer;
+                int sampleRate = ReadSampleRate(device);
                 _open.Add(device);
-                return new OpenedDriver(device, channels, framesPerBuffer);
+                return new OpenedDriver(device, channels, framesPerBuffer, sampleRate);
             }
             catch
             {
@@ -321,6 +327,59 @@ internal sealed class AsioOwnership : IDisposable
         }
 
         return names;
+    }
+
+    /// <summary>
+    /// The rate the driver actually runs at, read on the owner after init. NAudio 2.2.1's
+    /// <see cref="AsioOut"/> exposes no input format or sample-rate property, so its private
+    /// driver is asked through ASIO's own <c>GetSampleRate</c> (falling back to the
+    /// capabilities struct). 0 means the driver did not report one; it is never a guess.
+    /// </summary>
+    private static int ReadSampleRate(AsioOut device)
+    {
+        foreach (string fieldName in new[] { "driver", "asioDriver" })
+        {
+            object? driver = null;
+            try
+            {
+                driver = typeof(AsioOut)
+                    .GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?.GetValue(device);
+            }
+            catch { }
+
+            if (driver == null) continue;
+
+            try
+            {
+                if (driver.GetType().GetMethod("GetSampleRate", Type.EmptyTypes)
+                        ?.Invoke(driver, null) is double direct && direct > 0)
+                {
+                    return (int)Math.Round(direct);
+                }
+            }
+            catch { }
+
+            try
+            {
+                Type type = driver.GetType();
+                object? capabilities = type.GetProperty("Capabilities")?.GetValue(driver)
+                    ?? type.GetField("Capabilities",
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                        ?.GetValue(driver);
+                if (capabilities == null) continue;
+
+                Type caps = capabilities.GetType();
+                object? value = caps.GetProperty("SampleRate")?.GetValue(capabilities)
+                    ?? caps.GetField("SampleRate",
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                        ?.GetValue(capabilities);
+                if (value is double rate && rate > 0) return (int)Math.Round(rate);
+            }
+            catch { }
+        }
+
+        return 0;
     }
 
     /// <summary>Opens the driver's own control panel on the owner. Fire-and-forget.</summary>

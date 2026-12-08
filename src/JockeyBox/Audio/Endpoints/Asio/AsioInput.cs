@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using JockeyBox.Audio.Graph;
 using JockeyBox.Dsp;
@@ -93,7 +94,9 @@ public sealed class AsioInput : IMicSource, IDisposable
         };
         _waveFormat = _ring.WaveFormat;
 
-        _device = AsioDriverRegistry.Shared.Acquire(driverName, out int sourceChannels, out int framesPerBuffer);
+        _device = AsioDriverRegistry.Shared.Acquire(driverName, out int sourceChannels, out int framesPerBuffer,
+                                                    out int sampleRate);
+        DeviceRate = sampleRate;
         try
         {
             // Fail at construction, not on the driver thread where a throw has no catcher.
@@ -101,6 +104,16 @@ public sealed class AsioInput : IMicSource, IDisposable
 
             SourceChannels = sourceChannels;
             DeviceLatencyFrames = framesPerBuffer;
+            try
+            {
+                // The driver's own input names, for the strip label. A driver that throws or
+                // reports nothing leaves this empty and the label falls back to "ch N".
+                ChannelNames = AsioOwnership.Shared.InputChannelNames(driverName, _device, sourceChannels);
+            }
+            catch
+            {
+                ChannelNames = Array.Empty<string>();
+            }
             int block = Math.Max(framesPerBuffer, AudioEngine.BlockFrames);
             _interleaved = new float[block * sourceChannels];
             _stereo = new float[block * AudioEngine.Channels];
@@ -120,12 +133,24 @@ public sealed class AsioInput : IMicSource, IDisposable
     public int SourceChannels { get; }
 
     /// <summary>
+    /// The driver's own name for each input channel (index 0 is channel 1), empty entries where
+    /// it reported none. Display only; the strip key stays <see cref="MicStrip.DeviceId"/>.
+    /// </summary>
+    public IReadOnlyList<string> ChannelNames { get; private set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Frames the interface adds before this strip sees a sample. ASIO publishes no input
     /// latency, so the driver's buffer size is the honest conservative figure: one full block
     /// sits in the driver's buffer before the callback runs. Reporting 0 would under-pad this
     /// strip against a WASAPI mic and the two would comb-filter.
     /// </summary>
     public int DeviceLatencyFrames { get; }
+
+    /// <summary>
+    /// The rate the driver reported when it was opened - what it actually runs at, which can
+    /// differ from the rate the engine asked for. Used for the strip's rate label.
+    /// </summary>
+    public int DeviceRate { get; }
 
     /// <summary>Audio dropped because the ring overflowed, in frames (drop-oldest).</summary>
     public long DroppedFrames => Interlocked.Read(ref _droppedFrames);

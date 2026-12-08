@@ -91,6 +91,12 @@ public sealed class MicStrip : IDisposable
                 Log.Warn($"mic: ASIO source '{DeviceId}' failed to open ({ex.Message}), skipped");
             }
 
+            // Display only: the key stays DeviceId, byte for byte. Channel names come from the
+            // driver when the strip opened, so an unopened interface still reads
+            // "Focusrite USB ASIO · ch 1" instead of leaking "asio:…#ch0" to the operator.
+            _displayName = DeviceSourceKey.DisplayName(
+                DeviceId, kind, (_source as AsioInput)?.ChannelNames);
+
             _strip = new InterleavedMixerStrip(AudioEngine.Rate, AudioEngine.Channels, AudioEngine.BlockFrames);
             return;
         }
@@ -111,11 +117,18 @@ public sealed class MicStrip : IDisposable
     /// <summary>The capture endpoint id this strip is bound to.</summary>
     public string DeviceId { get; }
 
-    /// <summary>The endpoint's friendly name once opened (the device list's label otherwise).</summary>
-    public string DeviceName => _capture?.DeviceName ?? DeviceId;
+    /// <summary>Friendly label of an ASIO channel source; null for every other source.</summary>
+    private readonly string? _displayName;
 
-    /// <summary>The device's native mix rate, for the mixer's rate label (0 when unknown).</summary>
-    public int MixRate => _capture?.DeviceRate ?? 0;
+    /// <summary>The endpoint's friendly name once opened (the device list's label otherwise).</summary>
+    public string DeviceName => _capture?.DeviceName ?? _displayName ?? DeviceId;
+
+    /// <summary>
+    /// The device's native rate, for the mixer's rate label. An ASIO source reports the rate its
+    /// driver actually runs at (read when the owner opened it), not the engine's requested rate.
+    /// Zero only when neither source opened.
+    /// </summary>
+    public int MixRate => _capture?.DeviceRate ?? (_source as AsioInput)?.DeviceRate ?? 0;
 
     /// <summary>True when the capture actually opened; false means "failed, skipped".</summary>
     public bool IsOpen => _capture == null || _capture.IsCapturing;
