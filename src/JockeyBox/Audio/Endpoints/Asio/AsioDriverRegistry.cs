@@ -178,7 +178,12 @@ public sealed class AsioDriverRegistry : IDisposable
         }
     }
 
-    private static bool IsDeviceAlreadyOpen(Exception ex)
+    /// <summary>
+    /// True only for a genuine single-client collision: <c>DRVERR_DEVICE_ALREADY_OPEN</c> or
+    /// "already open" anywhere in the exception chain. Shared with the settings probe, which
+    /// must not call any other failure <c>InUse</c>.
+    /// </summary>
+    internal static bool IsDeviceAlreadyOpen(Exception ex)
     {
         for (Exception? e = ex; e != null; e = e.InnerException)
         {

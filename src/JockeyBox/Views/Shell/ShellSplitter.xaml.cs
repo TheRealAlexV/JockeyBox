@@ -38,6 +38,14 @@ public partial class ShellSplitter : UserControl
     private string _seam = "";
     private AppSettings? _settings;
     private double _applied;
+
+    /// <summary>The row/column size the layout gave this seam before it was bound,
+    /// kept so a cleared seam can hand the size back instead of pinning it.</summary>
+    private GridLength _bindLength;
+
+    /// <summary>True once the operator (or the harness standing in for one) has
+    /// actually moved this seam. Nothing is written to settings before that.</summary>
+    private bool _userMoved;
     private double _otherMin;
 
     /// <summary>What the seam was last asked for, so a host resize can re-clamp it.</summary>
@@ -75,9 +83,23 @@ public partial class ShellSplitter : UserControl
     {
         _row = row;
         _column = null;
+        _bindLength = row.Height;
         Common(min, max, seam, name, settings);
         row.MinHeight = min;
         double saved = settings?.Seam(seam) ?? 0;
+
+        // A position on either bound carries no intent: it is where a drag ran out,
+        // or a value written by a build where the band was elastic (the transport's
+        // old 46 is its own floor; the crossfader's 180 is its ceiling). Restoring
+        // one would reserve a card's worth of dead air, or pin a band under the
+        // content it has to draw. Drop it from the file, not just from the layout,
+        // so a later build cannot be misled by it either.
+        if (saved > 0 && (saved <= min + 0.5 || saved >= _max - 0.5))
+        {
+            Forget();
+            return;
+        }
+
         if (saved > 0) row.Height = new GridLength(Math.Clamp(saved, min, max));
     }
 
@@ -95,9 +117,15 @@ public partial class ShellSplitter : UserControl
         _column = column;
         _row = null;
         _otherMin = otherMin;
+        _bindLength = column.Width;
         Common(min, max, seam, name, settings);
         column.MinWidth = min;
         double saved = settings?.Seam(seam) ?? 0;
+        if (saved > 0 && (saved <= min + 0.5 || saved >= _max - 0.5))
+        {
+            Forget();
+            saved = 0;
+        }
         if (saved > 0)
         {
             _desired = Math.Clamp(saved, min, max);
@@ -111,6 +139,71 @@ public partial class ShellSplitter : UserControl
         // restores it.
         if (Parent is FrameworkElement host)
             host.SizeChanged += (_, _) => Reclamp();
+    }
+
+    /// <summary>
+    /// Raise the floor once the band's content has been measured.
+    ///
+    /// <para>A floor is not a preference: a seam may not drag a band below what its
+    /// content needs, and a position remembered by an older layout has to clamp up to
+    /// it rather than clip. Callers pass the content's measured height, so the call is
+    /// idempotent - a floor already at or above it changes nothing.</para>
+    /// </summary>
+    public void SetFloor(double min)
+    {
+        min = Math.Max(1, Math.Ceiling(min));
+        if (min <= _min + 0.5) return;
+        _min = min;
+        _max = Math.Max(_max, min);
+
+        if (_row is not null) _row.MinHeight = min;
+        else if (_column is not null) _column.MinWidth = min;
+
+        // A remembered size below the floor was never reachable: it was written by a
+        // build whose content was shorter, or against a floor this band no longer
+        // has. The clamp would keep the layout right, but the number has to leave the
+        // file as well, or every launch carries the same dead value forward.
+        double saved = _settings?.Seam(_seam) ?? 0;
+        if (saved > 0 && saved < min - 0.5)
+        {
+            Forget();
+            return;
+        }
+
+        // Nothing stored, yet the layout left the band short of its content - only a
+        // row that arrived pinned can do that. Hand it the floor.
+        bool shortRow = _row is not null && _row.Height.IsAbsolute && _row.Height.Value < min;
+        bool shortColumn = _column is not null && _column.Width.IsAbsolute && _column.Width.Value < min;
+        if (saved <= 0 && (shortRow || shortColumn)) Write(min);
+    }
+
+    /// <summary>
+    /// Drop this seam's remembered size: out of settings, so the file stops carrying
+    /// a value nothing believes, and out of the layout, which returns to the size it
+    /// had before the seam was bound - Auto for a content-sized band, its star share
+    /// for a column. Used when the stored number turns out to be a bound rather than
+    /// a choice, and when a measured floor rises past it.
+    /// </summary>
+    private void Forget()
+    {
+        RemoveStored();
+
+        if (_row is not null) _row.Height = _bindLength;
+        else if (_column is not null) _column.Width = _bindLength;
+        _applied = 0;
+        _desired = 0;
+    }
+
+    /// <summary>
+    /// Delete this seam's key from settings, leaving the band where it is. Used when
+    /// a drag ends on a bound: nothing is remembered, but the operator's band does
+    /// not jump back under their pointer at the moment they let go.
+    /// </summary>
+    private void RemoveStored()
+    {
+        if (_settings is null || _seam.Length == 0 || _settings.Seam(_seam) == 0) return;
+        _settings.RemoveSeam(_seam);
+        _settings.Save();
     }
 
     /// <summary>
@@ -211,6 +304,7 @@ public partial class ShellSplitter : UserControl
         double delta = _column is not null ? e.HorizontalChange : e.VerticalChange;
         double current = _column is not null ? _column.ActualWidth : _row?.ActualHeight ?? 0;
         if (current <= 0) return;
+        if (delta != 0) _userMoved = true;
         Apply(current + delta, fromUser: true);
         e.Handled = true;
     }
@@ -237,6 +331,7 @@ public partial class ShellSplitter : UserControl
         };
         if (target is not { } size) return;
 
+        _userMoved = true;
         Apply(size, fromUser: true);
         Persist();
         e.Handled = true;
@@ -248,6 +343,7 @@ public partial class ShellSplitter : UserControl
     /// </summary>
     internal void MoveTo(double size)
     {
+        _userMoved = true;
         Apply(size, fromUser: true);
         Persist();
     }
@@ -255,6 +351,12 @@ public partial class ShellSplitter : UserControl
     private void Persist()
     {
         if (_settings is null || _seam.Length == 0) return;
+
+        // Nothing is remembered until the operator has actually moved this seam.
+        // Binding restores a position, it never creates one, so an untouched seam
+        // leaves no key at all and the XAML floor and the measured content stay the
+        // only authorities on how big the band is.
+        if (!_userMoved) return;
         // The value just applied, not ActualHeight: a completed drag or a harness
         // move has not been laid out yet, so ActualHeight is still the old size and
         // settings.json would never hold what the operator sees.
@@ -266,9 +368,16 @@ public partial class ShellSplitter : UserControl
         // the band and stop it growing when the window is made taller.
         if (IsAuto is { } isAuto && isAuto(value))
         {
-            if (_settings.Seam(_seam) == 0) return;
-            _settings.SetSeam(_seam, 0);
-            _settings.Save();
+            RemoveStored();
+            return;
+        }
+
+        // A position sitting exactly on either bound is where the drag ran out, not
+        // a size the operator chose: store nothing, so the band keeps following its
+        // content instead of being pinned to a limit for ever.
+        if (value <= _min + 0.5 || value >= _max - 0.5)
+        {
+            RemoveStored();
             return;
         }
 

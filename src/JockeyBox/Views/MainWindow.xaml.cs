@@ -45,12 +45,16 @@ public partial class MainWindow : Window
 
         // The centre column's seams. C1 (playlists against tracks) lives inside
         // LibraryPanel and wires itself there, because that panel is also hosted in
-        // a popped-out window where this window is not in the tree. C2, C3 and C4
-        // are bound here. No seam invents a position: with nothing stored the
-        // layout's own size stands, so a fresh install looks exactly as before.
-        _waveformSeam = _vm.SettingsRef.Seam("waveform");
+        // a popped-out window where this window is not in the tree. The deck block's
+        // three seams, the waveform's, and the activity console's are bound here. No
+        // seam invents a position: with nothing stored the layout's own size stands,
+        // so a fresh install looks exactly as before.
+        // Bind first, then read: binding drops a stored value that sits on a bound,
+        // and the band's own copy has to agree with the file, not with the value that
+        // was just rejected.
         WaveformSeam.BindRow(WaveformRow, WaveformRow.MinHeight, WaveformBandMax,
                              "waveform", "Resize the waveform strip", _vm.SettingsRef);
+        _waveformSeam = _vm.SettingsRef.Seam("waveform");
         TransportSeam.BindRow(TransportRow, TransportRow.MinHeight, 220,
                               "cards.transport", "Resize the transport", _vm.SettingsRef);
         CrossfaderSeam.BindRow(CrossfaderRow, CrossfaderRow.MinHeight, 180,
@@ -65,7 +69,23 @@ public partial class MainWindow : Window
             _waveformSeam = value;
             ApplyWaveformBand();
         };
-        UpdateDeckBlockFloor();
+
+        // The console at the foot of the column. Its seam works like the others: a
+        // drag pins a pixel height, and with nothing stored the band takes every
+        // pixel the deck block does not need (ApplyActivityBand).
+        ActivitySeam.BindRow(ActivityRow, ActivityRow.MinHeight, ActivityBandMax,
+                             "activity", "Resize the activity console", _vm.SettingsRef);
+        _activitySeam = _vm.SettingsRef.Seam("activity");
+        ActivitySeam.Changed += (_, value) =>
+        {
+            _activitySeam = value;
+            ApplyActivityBand();
+        };
+
+        // The cards change size on a window resize, a dock drag or the cue row
+        // folding its readouts under the bank: that is when the measured floors have
+        // to be taken again.
+        DeckCardsHost.SizeChanged += (_, _) => _floorsDirty = true;
 
         // Adopt the saved talk-over mic (device, gain, monitor) and start the
         // peak meter. The transport may not have an engine yet; this is a no-op
@@ -159,20 +179,17 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The waveform strip's ceiling, in pixels. The band is the shell's elastic
-    /// element: the deck cards, transport and crossfader are content-sized, so every
-    /// spare pixel a taller window gives back belongs here, where the peaks scale
-    /// with it, instead of inside a card as dead background. At 1400x900 the band is
-    /// 406 and each lane draws ~150 px of peaks; at 1600x1000 it is 506 (~190 px);
-    /// at a 1080p maxed window it is ~546. The cap has to sit above the tallest
-    /// working height: the operator's 1396 px display gives the maximized window
-    /// ~900 px of room, and a 640 cap left the rest to the cards as a ~540 px card
-    /// around ~272 px of content. 900 is a guard for screens taller than that, not a
-    /// working position: past ~1400 px of window height the cards take a cushion
-    /// again, deliberately, because a waveform band taller than this reads as an
-    /// empty box.
+    /// The waveform strip's ceiling, in pixels. A guard for very tall screens and
+    /// for a deliberate drag, not a working position: the strip normally sits at
+    /// <see cref="WaveformBandDefault"/> and the activity console takes the slack.
     /// </summary>
     private const double WaveformBandMax = 900;
+
+    /// <summary>
+    /// The strip's height while the operator has not dragged it: the 84 px their own
+    /// settings pin today. Slack goes to the activity console, not here.
+    /// </summary>
+    private const double WaveformBandDefault = 84;
 
     /// <summary>
     /// Ceiling on the drawn waveform itself, in pixels. It has to keep up with the
@@ -182,59 +199,73 @@ public partial class MainWindow : Window
     /// </summary>
     private const double WaveformDrawMax = 460;
 
-    /// <summary>What the C4 seam row costs the centre column (12 px bar + 4 margin).</summary>
+    /// <summary>What one seam row costs the column it splits (12 px bar + 4 margin).</summary>
     private const double SeamRow = 16;
+
+    /// <summary>
+    /// The activity console's ceiling. Above this the list is mostly empty ground, and
+    /// the console is a band at the foot of the column, not the point of the window.
+    /// </summary>
+    private const double ActivityBandMax = 560;
+
+    /// <summary>Clearance kept under a measured band so rounding cannot clip it.</summary>
+    private const double BandRoundingSlack = 2;
+
+    /// <summary>The marker the cue row's readout block carries, so the size handler
+    /// can find its sibling inside the shared template.</summary>
+    private const string CueReadoutTag = "cue-readout";
+
+    /// <summary>Under this card width the cue readouts drop below the bank.</summary>
+    private const double CueReadoutBreakpoint = 560;
 
     /// <summary>The operator's C4 position, 0 while the strip follows the layout.</summary>
     private double _waveformSeam;
+
+    /// <summary>The console's pinned height, 0 while it takes the leftover.</summary>
+    private double _activitySeam;
+
+    /// <summary>Set when a measured floor has to be taken again (first pass, resize).</summary>
+    private bool _floorsDirty = true;
 
     private void OnShellLayoutChanged(object? sender, EventArgs e)
     {
         var shellRows = ShellGrid.RowDefinitions;
         if (shellRows.Count < 2) return;
         PanelHost.FitToWindow();
+        UpdateMeasuredFloors();
         UpdateDeckBlockFloor();
         ApplyWaveformBand();
+        ApplyActivityBand();
 
-        double bodyHeight = Math.Max(0, ShellScroll.ViewportHeight
-                                        - shellRows[0].ActualHeight
-                                        - ShellScroll.Padding.Top - ShellScroll.Padding.Bottom);
-        PanelHost.SetBodyHeight(bodyHeight);
+        PanelHost.SetBodyHeight(BodyHeight());
     }
 
     /// <summary>
-    /// Give the waveform strip the height the shell can afford: at most
-    /// <see cref="WaveformBandMax"/>, at least its own <see cref="WaveformRow"/> floor.
+    /// Size the waveform strip: the operator's pinned height if there is one,
+    /// otherwise <see cref="WaveformBandDefault"/>. Always between its own
+    /// <see cref="WaveformRow"/> floor and <see cref="WaveformBandMax"/>.
     ///
-    /// <para><b>Why.</b> <c>ShellScroll</c> measures its content at infinite height,
-    /// and under that constraint the star rows degrade to content-sized ones, so the
-    /// waveform row takes its floor instead of the rest of the viewport. The waveform
-    /// canvases draw from their own height, so that reads as a shrunken deck, not as
-    /// a scroll.</para>
+    /// <para><b>Why a default and not "fill the room".</b> Two bands cannot both
+    /// absorb the same slack. The operator's rule is that the activity console is the
+    /// panel that expands to fill space (see <see cref="ApplyActivityBand"/>), so the
+    /// strip holds a fixed height of its own and a taller window grows the console.
+    /// 84 px is the value the operator's own settings already pin, so a fresh install
+    /// and their install draw the same strip.</para>
     ///
-    /// <para><b>Why the band and not the cards.</b> The deck cards hold fixed
-    /// content, so giving them the leftover only stretches their background. The
-    /// band's content is the peaks, and they scale with the canvas, so the band is
-    /// the one element that can own spare height without looking empty. A drag past
-    /// the window's room is allowed: the shell scrolls instead of clamping it.</para>
-    ///
-    /// <para><b>Why the deck floor, not its actual height.</b> The deck block is the
-    /// star, so its actual height is whatever the waveform leaves. Deriving the
-    /// band from it would chase its own layout; its floor is the content it must
-    /// hold, which is the number the band is really subtracting.</para>
+    /// <para><b>Why a row height at all.</b> <c>ShellScroll</c> measures its content
+    /// at infinite height, and a content-sized row would take whatever the canvases
+    /// ask for; the pixel height is what gives the peaks a definite box. A drag stays
+    /// free both ways and may exceed the window's room: the shell scrolls instead of
+    /// clamping it, and the console gives up height down to its floor first.</para>
     ///
     /// <para>It is written only when it changes, so it settles after the first pass
     /// that has a viewport.</para>
     /// </summary>
     private void ApplyWaveformBand()
     {
-        double room = RoomForWaveform();
-        if (room <= 0) return;
+        if (BodyHeight() <= 0) return;
 
-        // A seam the operator dragged wins over the automatic fill. There is no
-        // room ceiling: a band taller than the window scrolls (ShellScroll) rather
-        // than being silently clamped, and the floor keeps it from vanishing.
-        double wanted = _waveformSeam > 0 ? _waveformSeam : room;
+        double wanted = _waveformSeam > 0 ? _waveformSeam : WaveformBandDefault;
         double band = Math.Max(WaveformRow.MinHeight, Math.Min(wanted, WaveformBandMax));
         var waveformRow = new GridLength(band);
         if (WaveformRow.Height == waveformRow) return;
@@ -242,35 +273,162 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The height the centre column can give the waveform after the header, the deck
-    /// block's measured floor and the C4 seam row: the band's automatic size, and the
-    /// value a seam position is compared against to mean "auto".
+    /// The body of the shell: the viewport less the header row. One definition,
+    /// because the centre column and the dock column have to agree about how much
+    /// height there is.
+    ///
+    /// <para><b>Not the scroll padding.</b> <c>ScrollViewer.ViewportHeight</c> is
+    /// the ScrollContentPresenter's own height, which already sits inside the 12 px
+    /// padding: subtracting <c>ShellScroll.Padding</c> again took 24 px off the body
+    /// and is why the console came out short. The reporter proves it - at 760 px of
+    /// window the viewport prints 736.</para>
     /// </summary>
-    private double RoomForWaveform()
+    private double BodyHeight()
     {
-        if (ShellScroll.ViewportHeight <= 0) return 0;
-        return ShellScroll.ViewportHeight
-               - ShellGrid.RowDefinitions[0].ActualHeight
-               - DeckBlockRow.MinHeight
-               - SeamRow
-               - 2;
+        var rows = ShellGrid.RowDefinitions;
+        if (rows.Count == 0 || ShellScroll.ViewportHeight <= 0) return 0;
+        return Math.Max(0, ShellScroll.ViewportHeight - rows[0].ActualHeight);
     }
 
     /// <summary>
-    /// Keep the deck block's floor equal to what its rows now need. The transport
-    /// and crossfader are content-sized and the cards have a floor, so the block's
-    /// floor is their sum plus the two 16 px gaps; it is also the number the
-    /// waveform band subtracts. Recomputed on layout, but writing only on a real
-    /// change, so it cannot loop.
+    /// Keep the deck block's floor equal to what its rows now need: the cards at
+    /// their measured height, the waveform strip at its floor, the transport and
+    /// crossfader at theirs, plus the three 16 px gaps between them. Recomputed on
+    /// layout, but writing only on a real change, so it cannot loop.
     /// </summary>
     private void UpdateDeckBlockFloor()
     {
         double floor = DeckCardsRow.MinHeight
-                       + Math.Max(TransportRow.ActualHeight, TransportRow.MinHeight)
-                       + Math.Max(CrossfaderRow.ActualHeight, CrossfaderRow.MinHeight)
-                       + 2 * SeamRow;
+                       + WaveformRow.MinHeight
+                       + TransportRow.MinHeight
+                       + CrossfaderRow.MinHeight
+                       + 3 * SeamRow;
         if (Math.Abs(DeckBlockRow.MinHeight - floor) < 0.5) return;
         DeckBlockRow.MinHeight = floor;
+    }
+
+    /// <summary>
+    /// Give the activity console every pixel the deck block does not need.
+    ///
+    /// <para><b>Why it is written in code.</b> <c>ShellScroll</c> measures its content
+    /// at infinite height, and under that constraint a star row is content-sized, so
+    /// the spare height has to be turned into a pixel height explicitly - the same
+    /// reason <see cref="ApplyWaveformBand"/> exists.</para>
+    ///
+    /// <para><b>Why the console.</b> The cards, the transport and the crossfader hold
+    /// fixed content: giving any of them the leftover stretches background and
+    /// nothing else. The console is a list and a log, so more of it is more jobs on
+    /// screen. It is the band that grows with the window: the waveform strip holds
+    /// its own height (<see cref="WaveformBandDefault"/> unless dragged), so dragging
+    /// the strip taller or shorter moves height between the two bands and the sum
+    /// stays the viewport.</para>
+    /// </summary>
+    private void ApplyActivityBand()
+    {
+        double body = BodyHeight();
+        if (body <= 0) return;
+
+        // What the deck block leaves. Read out of the block's own seven rows rather
+        // than off DeckBlockRow.ActualHeight: this pass runs inside the same layout
+        // round as ApplyWaveformBand, so the block's arranged height is still the
+        // previous round's, and deriving from it makes the two bands chase each
+        // other. The rows say exactly what the block will be.
+        double block = DeckBlockHeight();
+        double leftover = body - block - SeamRow;
+
+        // A pinned seam is a floor for this band, not a cage: the console is the
+        // lowest band in the column, so it still takes anything the block leaves
+        // over even when the operator has dragged it to a size of their own.
+        double pinned = _activitySeam > 0 ? Math.Min(_activitySeam, ActivityBandMax) : 0;
+        double wanted = Math.Max(leftover, pinned);
+
+        var activityRow = new GridLength(Math.Max(ActivityRow.MinHeight, wanted));
+        if (ActivityRow.Height == activityRow) return;
+        ActivityRow.Height = activityRow;
+    }
+
+    /// <summary>
+    /// What the deck block will be, summed from its own rows: cards, the waveform
+    /// strip, the transport and the crossfader, with their three seams. A row that
+    /// carries a pixel height contributes that; a content-sized one contributes its
+    /// measured-or-floor height, which is what it will be arranged at.
+    /// </summary>
+    private double DeckBlockHeight()
+    {
+        static double Row(RowDefinition row) =>
+            row.Height.IsAbsolute ? row.Height.Value
+                                  : Math.Max(row.MinHeight, row.ActualHeight);
+
+        return Row(DeckCardsRow) + SeamRow + Row(WaveformRow) + SeamRow
+               + Row(TransportRow) + SeamRow + Row(CrossfaderRow);
+    }
+
+    /// <summary>
+    /// Re-measure the three content-sized bands against their own content and raise
+    /// their floors to match. This is what keeps a band from being clipped: the
+    /// transport row sat at exactly the card's desired height (40 px of buttons +
+    /// 12 px of padding + 2 px of border in a 54 px card, +6 px of margin = 60),
+    /// which leaves no slack at all, so on a fractional display scale one rounding
+    /// step cut a sliver off the top and the bottom button. Two DIPs of slack plus a
+    /// floor taken from the card itself means no stored seam, no reload and no DPI
+    /// can put a band under its content.
+    ///
+    /// <para><b>Why the dirty flag.</b> It measures with an explicit infinite-height
+    /// pass, which invalidates layout, so measuring on every LayoutUpdated would
+    /// schedule the pass that calls it again - a spin, not a layout. It runs once per
+    /// size change of the cards instead, which is the only thing that can change what
+    /// the cards need.</para>
+    /// </summary>
+    private void UpdateMeasuredFloors()
+    {
+        if (!_floorsDirty || DeckCardsHost.ActualWidth <= 0) return;
+        _floorsDirty = false;
+
+        // The cards row is Auto, so the card's own measure is already natural.
+        double cards = MeasuredHeight(DeckCardsHost);
+        if (Math.Abs(cards - DeckCardsRow.MinHeight) >= 0.5)
+            DeckCardsRow.MinHeight = cards;
+
+        // A seam may not drag a band below what its content needs, and a position
+        // stored by an older layout clamps up to it instead of clipping.
+        TransportSeam.SetFloor(MeasuredHeight(TransportCard));
+        CrossfaderSeam.SetFloor(MeasuredHeight(CrossfaderCard));
+    }
+
+    /// <summary>The height a band needs: its own desired height, its margin, and a
+    /// rounding allowance, measured at the width it actually has.</summary>
+    private static double MeasuredHeight(FrameworkElement element)
+    {
+        double width = element.ActualWidth > 0 ? element.ActualWidth : double.PositiveInfinity;
+        element.Measure(new Size(width, double.PositiveInfinity));
+        double wanted = element.DesiredSize.Height
+                        + element.Margin.Top + element.Margin.Bottom;
+        return Math.Ceiling(wanted) + BandRoundingSlack;
+    }
+
+    /// <summary>
+    /// The cue row's readout block drops under the bank when the card is too narrow
+    /// to hold both on one line, and returns beside it when there is room. The bank
+    /// plus the label need ~328 px and the readouts ~228, so 560 is the width at which
+    /// they no longer fit side by side.
+    /// </summary>
+    private void OnCueRowSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is not Grid row || e.NewSize.Width <= 0) return;
+        foreach (var child in row.Children)
+        {
+            if (child is not Grid readout || !Equals(readout.Tag, CueReadoutTag)) continue;
+            bool narrow = e.NewSize.Width < CueReadoutBreakpoint;
+            bool wasNarrow = Grid.GetRow(readout) == 1;
+            if (narrow == wasNarrow) return;
+            Grid.SetRow(readout, narrow ? 1 : 0);
+            Grid.SetColumn(readout, narrow ? 2 : 3);
+            Grid.SetColumnSpan(readout, narrow ? 2 : 1);
+            readout.Margin = narrow ? new Thickness(0, 6, 0, 0) : new Thickness(16, 0, 0, 0);
+            // The card just gained or lost a line: re-measure its floor.
+            _floorsDirty = true;
+            return;
+        }
     }
 
     /// <summary>
@@ -285,6 +443,7 @@ public partial class MainWindow : Window
             case "waveform": WaveformSeam.MoveTo(size); return true;
             case "cards.transport": TransportSeam.MoveTo(size); return true;
             case "transport.crossfader": CrossfaderSeam.MoveTo(size); return true;
+            case "activity": ActivitySeam.MoveTo(size); return true;
             case "lib.playlists":
                 return FindLibrary(this)?.MoveSeam(seam, size) ?? false;
             default:
@@ -878,7 +1037,6 @@ public partial class MainWindow : Window
         RailSourcesToggle.IsChecked = PanelHost.Current == ShellPanelId.Sources;
         RailVirtualToggle.IsChecked = PanelHost.Current == ShellPanelId.Virtual;
         RailDevicesToggle.IsChecked = PanelHost.Current == ShellPanelId.Devices;
-        RailActivityToggle.IsChecked = PanelHost.Current == ShellPanelId.Activity;
     }
 
     /// <summary>The mixer panel, or null before the dock has built it. The capture
@@ -987,7 +1145,5 @@ public partial class MainWindow : Window
     private void OnVirtualToggleClick(object sender, RoutedEventArgs e) => SetPanelOpen(ShellPanelId.Virtual, RailVirtualToggle.IsChecked == true);
 
     private void OnDevicesToggleClick(object sender, RoutedEventArgs e) => SetPanelOpen(ShellPanelId.Devices, RailDevicesToggle.IsChecked == true);
-
-    private void OnActivityToggleClick(object sender, RoutedEventArgs e) => SetPanelOpen(ShellPanelId.Activity, RailActivityToggle.IsChecked == true);
 
 }

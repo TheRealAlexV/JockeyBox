@@ -12,10 +12,27 @@ namespace JockeyBox.ViewModels;
 /// </summary>
 public partial class CueSlotViewModel : ObservableObject
 {
-    public CueSlotViewModel(int slot) => Slot = slot;
+    /// <summary>
+    /// The quick cue's full name. One string for the pad face and the tooltip, so
+    /// the abbreviation the waveform markers use cannot drift from it.
+    /// </summary>
+    public const string QuickCueName = "Quick cue";
+
+    /// <param name="showFullName">
+    /// Draw <see cref="QuickCueName"/> on the pad instead of "Q". The deck card asks
+    /// for it; the compact pair bank (34 px pads) keeps the abbreviation.
+    /// </param>
+    public CueSlotViewModel(int slot, bool showFullName = false)
+    {
+        Slot = slot;
+        ShowFullName = showFullName;
+    }
 
     /// <summary>1..8 for a saved pad; <see cref="QuickSlot"/> for the quick cue.</summary>
     public int Slot { get; }
+
+    /// <summary>True for the deck card's quick pad: its face reads the full name.</summary>
+    public bool ShowFullName { get; }
 
     /// <summary>The slot number of the ephemeral quick cue.</summary>
     public const int QuickSlot = 0;
@@ -38,6 +55,13 @@ public partial class CueSlotViewModel : ObservableObject
     /// <summary>The label on the pad: the slot number, or "Q" for the quick cue.</summary>
     public string SlotText => IsQuick ? "Q" : Slot.ToString();
 
+    /// <summary>
+    /// The label the pad face draws. SlotText everywhere except a quick cue asked to
+    /// show its full name; the waveform markers keep <see cref="SlotText"/> so a word
+    /// never lands on the strip.
+    /// </summary>
+    public string FaceLabel => ShowFullName && IsQuick ? QuickCueName : SlotText;
+
     /// <summary>The position line on the pad; an em-free dash when the slot is empty.</summary>
     public string PositionText => HasPosition ? Format(PositionMs) : "\u2013";
 
@@ -45,9 +69,9 @@ public partial class CueSlotViewModel : ObservableObject
     public string PadText => $"{SlotText} {PositionText}";
 
     public string ToolTip => HasPosition
-        ? (IsQuick ? "Quick cue" : $"Cue {Slot}") + $" at {PositionText}: press to jump. Clear mode removes it."
+        ? (IsQuick ? QuickCueName : $"Cue {Slot}") + $" at {PositionText}: press to jump. Clear mode removes it."
         : (IsQuick
-            ? "Quick cue (not saved): press to store the current position"
+            ? $"{QuickCueName} (not saved): press to store the current position"
             : $"Cue {Slot} is empty: press to store the current position");
 
     internal void Set(long positionMs)

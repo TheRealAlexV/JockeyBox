@@ -75,8 +75,13 @@
         <!-- Deck-bank pad geometry. CuePad itself stays shared: the transport row's
              karaoke pair bank uses the same style with its own local size, so the
              deck-only size lives here rather than in Dark.xaml.
-             40 x 24 at a 44 x 26 slot: five slots (220 px) leaves CLEAR at the right
-             edge, and 24 px of height keeps the 9 px slot text readable. -->
+             40 x 24 at a 44 x 25 slot: four pad cells wide plus one 88 px action
+             cell make 264 px, and 24 px of height keeps the 9 px slot text
+             readable. The quick pad is the same pad drawn 84 px wide (a trigger in
+             the bank's item template): "Quick cue" is nine characters and cannot
+             read at 9 px in 40. 84 in the 88 px action cell keeps the same 2 px
+             clearance a 40 px pad has in its 44 px cell, and CLEAR beside it wears
+             that same 84 x 24 box through DeckCueAction. -->
         <Style x:Key="DeckCuePad" TargetType="Button" BasedOn="{StaticResource CuePad}">
             <Setter Property="Width" Value="40"/>
             <Setter Property="Height" Value="24"/>
@@ -86,12 +91,69 @@
             <Setter Property="Margin" Value="0"/>
         </Style>
 
+        <!-- The cue bank's two actions, QUICK CUE and CLEAR: one style, so the
+             pair cannot drift in size or look. 84 x 24 in the bank's 88 px action
+             cell is the same 2 px clearance a 40 px pad has in its 44 px cell.
+             They read as actions rather than cue slots by shape and ground: a
+             continuous 1 px frame in the bright text colour on a filled panel,
+             where a pad is a dim frame - dashed when empty, solid when it holds a
+             position - on the card. Pressing one is visibly not pressing a slot. -->
+        <Style x:Key="DeckCueAction" TargetType="Button"
+               BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Width" Value="84"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="FontSize" Value="9"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="Background" Value="{StaticResource PanelAltBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource TextBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="2">
+                            <TextBlock x:Name="label" Text="{TemplateBinding Content}"
+                                       Foreground="{TemplateBinding Foreground}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background"
+                                        Value="{StaticResource HoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background"
+                                        Value="{StaticResource PressedBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush"
+                                        Value="{StaticResource TextBrush}"/>
+                                <Setter TargetName="bd" Property="BorderThickness" Value="2"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+
         <DataTemplate x:Key="DeckCardTemplate" DataType="{x:Type vm:DeckViewModel}">
             <!-- Bottom padding matched to the top: 20 px of it hung below the cue
                  bank as an empty band on both cards, which is the slack the review
                  measured at the card's foot. The cue bank is the last row, so 8 px
                  is the breathing room it needs and the rest is the lyrics box's. -->
-            <Border Style="{StaticResource Card}" Padding="12,6,12,8">
+            <Border Style="{StaticResource Card}" Padding="12,6,12,8"
+                    ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                    ScrollViewer.VerticalScrollBarVisibility="Disabled">
                 <Grid>
                     <!-- One label column, one control column. Every slider (VOL,
                          TEMPO, the scrub, karaoke GAIN) starts on the same x and
@@ -256,106 +318,39 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- Tempo / BPM (plan item 5): a slim, centre-detented pitch fader
-                         with its auto-centre button and the live readout. The fader is
-                         fixed at +/-16 visually; the view model clamps to the configured
-                         range. The fader is the first thing in the control column so its
-                         left edge matches VOL above it. -->
+                    <!-- Tempo: the fader owns this line on its own now. The BPM
+                         readout, the playback ratio and the tempo nudge shared it
+                         until the operator moved all three down to the cue row,
+                         so the fader runs the whole control width instead of
+                         stopping short of three clusters. The fader is still the
+                         first thing in the control column, so its left edge
+                         matches VOL above it. -->
                     <TextBlock Grid.Row="4" Grid.Column="0" Text="TEMPO" FontSize="10"
                                Margin="0,5,0,0" VerticalAlignment="Center"
                                Foreground="{StaticResource TextDimBrush}"/>
 
                     <Grid Grid.Row="4" Grid.Column="2" Margin="0,5,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-
-                        <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
-                            <!-- Centre detent: 0% is the middle of the fader. Drawn
-                                 behind the thumb so a centred fader still reads as a
-                                 thumb sitting on a mark, not a line through it. -->
-                            <Border Width="1" Height="9" HorizontalAlignment="Center"
-                                    Background="{StaticResource TextDimBrush}"
-                                    IsHitTestVisible="False"/>
-                            <Slider Minimum="-16" Maximum="16"
-                                    SmallChange="0.1" LargeChange="1"
-                                    Value="{Binding TempoPercent, Mode=TwoWay}"
-                                    ToolTip="Tempo: -16% (slower) to +16% (faster), centre = original"/>
-                        </Grid>
-
-                        <TextBlock Grid.Column="1" Text="{Binding BpmText}" FontFamily="Consolas"
-                                   FontSize="17" FontWeight="Bold" MinWidth="72"
-                                   TextAlignment="Right" VerticalAlignment="Center"
-                                   ToolTip="BPM the deck is producing right now"/>
-
-                        <TextBlock Grid.Column="2" Text="{Binding TempoRatio, StringFormat={}{0:F3}}"
-                                   FontFamily="Consolas" FontSize="11" Width="44"
-                                   Margin="8,0,0,0" TextAlignment="Right"
-                                   VerticalAlignment="Center"
-                                   ToolTip="Playback ratio (1.000 = original tempo)">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsTempoModified}" Value="True">
-                                            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-
-                        <StackPanel Grid.Column="3" Orientation="Horizontal"
-                                    Margin="8,0,0,0" VerticalAlignment="Center">
-                            <RepeatButton Style="{StaticResource StepperNudge}"
-                                          Delay="400" Interval="120"
-                                          Content="&#x2212;"
-                                          Command="{Binding NudgeTempoCommand}" CommandParameter="-0.5"
-                                          ToolTip="Slow down by 0.5%"/>
-                            <Button Width="22" Height="18" Margin="3,0" Padding="0"
-                                    FontSize="9" FontWeight="Bold" Content="0"
-                                    Command="{Binding CenterTempoCommand}"
-                                    IsEnabled="{Binding IsTempoModified}"
-                                    ToolTip="Auto-centre: back to the track's original tempo">
-                                <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                        <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsTempoModified}" Value="True">
-                                                <Setter Property="Foreground" Value="{DynamicResource DeckAccent}"/>
-                                                <Setter Property="BorderBrush" Value="{DynamicResource DeckAccent}"/>
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                            </Button>
-                            <RepeatButton Style="{StaticResource StepperNudge}"
-                                          Delay="400" Interval="120"
-                                          Content="+"
-                                          Command="{Binding NudgeTempoCommand}" CommandParameter="0.5"
-                                          ToolTip="Speed up by 0.5%"/>
-                        </StackPanel>
+                        <!-- Centre detent: 0% is the middle of the fader. Drawn
+                             behind the thumb so a centred fader still reads as a
+                             thumb sitting on a mark, not a line through it. -->
+                        <Border Width="1" Height="9" HorizontalAlignment="Center"
+                                Background="{StaticResource TextDimBrush}"
+                                IsHitTestVisible="False"/>
+                        <Slider Minimum="-16" Maximum="16"
+                                SmallChange="0.1" LargeChange="1"
+                                Value="{Binding TempoPercent, Mode=TwoWay}"
+                                ToolTip="Tempo: -16% (slower) to +16% (faster), centre = original"/>
                     </Grid>
 
                     <!-- Transport: this deck's own controls, secondary to the main
                          row. Any click inside the card activates the deck
                          (OnDeckInteract in the code-behind), so these buttons
-                         never move a deck the user is not looking at. -->
-                    <!-- Transport line: this deck's buttons on the left, the karaoke
-                         delay trim on the right. The trim used to sit in the karaoke
-                         strip below, on a line of its own beside a gain slider that is
-                         gone; the operator moved it up here, so it shares this line's
-                         height instead of costing the card a row. -->
-                    <Grid Grid.Row="5" Grid.ColumnSpan="3" Margin="0,2,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" Orientation="Horizontal">
+                         never move a deck the user is not looking at. The DELAY MS
+                         cluster used to share this line and moved down to the cue
+                         row; the buttons are alone here now, so there is nothing
+                         to wrap at any width. -->
+                    <StackPanel Grid.Row="5" Grid.ColumnSpan="3" Orientation="Horizontal"
+                                Margin="0,2,0,0">
                         <Button Style="{StaticResource DeckSecondaryButton}" Content="&#x23EE;"
                                 ToolTip="Previous track on this deck"
                                 Command="{Binding DataContext.PreviousTrackForDeckCommand, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -364,6 +359,7 @@
                                 ToolTip="Back 10 seconds on this deck"
                                 Command="{Binding SkipBackCommand}"/>
                         <Button Style="{StaticResource DeckSecondaryButton}" Content="{Binding PlayGlyph}"
+                                FontFamily="Segoe UI Symbol"
                                 ToolTip="Play or pause this deck"
                                 Command="{Binding PlayPauseCommand}"/>
                         <Button Style="{StaticResource DeckSecondaryButton}" Content="&#x23E9;"
@@ -376,42 +372,8 @@
                                 ToolTip="Next track on this deck"
                                 Command="{Binding DataContext.NextTrackForDeckCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                 CommandParameter="{Binding}"/>
-                        </StackPanel>
+                    </StackPanel>
 
-                        <!-- One millisecond field on this line, and it is this
-                             deck's OUTPUT: DELAY MS holds this deck's audio back
-                             (audible, always shown - not a karaoke feature). The
-                             stem trim lives in the KARAOKE strip below, where a
-                             deck that has no stem shows nothing for it.
-
-                             No WrapPanel: a second group on this line wrapped onto
-                             its own 18 px line at 1040 and made one deck's card
-                             taller than the other's, which is the invariant the
-                             pair of cards is supposed to hold. With one group
-                             there is nothing left to wrap. -->
-                        <StackPanel Grid.Column="1" Orientation="Horizontal"
-                                    HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <TextBlock Text="DELAY MS" FontSize="9" Margin="12,0,6,0"
-                                       Foreground="{StaticResource TextDimBrush}"
-                                       VerticalAlignment="Center"/>
-                            <RepeatButton Style="{StaticResource StepperNudge}"
-                                          Delay="400" Interval="150"
-                                          Content="&#x2212;"
-                                          Command="{Binding NudgeOutputDelayCommand}" CommandParameter="-5"
-                                          ToolTip="Delay this deck 5 ms less"/>
-                            <TextBox Width="56" Margin="3,0"
-                                     TextAlignment="Center" FontSize="10"
-                                     MinHeight="18" Padding="4,0"
-                                     VerticalAlignment="Center"
-                                     Text="{Binding OutputDelayMs, UpdateSourceTrigger=LostFocus, StringFormat=F0}"
-                                     ToolTip="Output delay: this deck's audio reaches the output this many milliseconds late"/>
-                            <RepeatButton Style="{StaticResource StepperNudge}"
-                                          Delay="400" Interval="150"
-                                          Content="+"
-                                          Command="{Binding NudgeOutputDelayCommand}" CommandParameter="5"
-                                          ToolTip="Delay this deck 5 ms more"/>
-                        </StackPanel>
-                    </Grid>
 
                     <!-- Scrub sits on its own line so it starts at the control
                          column, not under the last transport button. -->
@@ -484,91 +446,300 @@
                         </Grid>
                     </Border>
 
-                    <!-- Cue bank: eight saved pads plus the quick cue in one
-                         bordered strip, so the nine read as a bank and not as
-                         loose buttons. Occupied and empty differ by shape and
-                         text (solid outline + position vs dashed outline + dash),
-                         never by tint alone. 40 x 24 pads (DeckCuePad) at five per
-                         row: two rows of five and four, 220 px wide, left-aligned as
-                         a group so CLEAR keeps the right edge. Slots are 44 x 25 and
-                         the strip pads 2, so the 50 px of rows sits inside a 54 px
-                         frame with no clipping; the card's star row absorbs the
-                         growth. -->
-                    <Grid Grid.Row="8" Grid.ColumnSpan="3" Margin="0,6,0,0">
+                    <!-- Cue bank: eight saved pads, the quick cue and CLEAR in one
+                         bordered strip, so the ten read as one bank and not as loose
+                         buttons. Occupied and empty pads differ by shape and text
+                         (solid outline + position vs dashed outline + dash), never
+                         by tint alone, so the two actions take the other side of that
+                         rule: a continuous frame in the bright text colour on a
+                         filled ground, where every pad's frame is dim whether it is
+                         dashed or solid. Actions, not slots.
+
+                         Five columns: four 44 px pad cells and one 88 px action
+                         column. Pads 1-4 fill row 1, pads 5-8 fill row 2, and the
+                         two actions stack in the column directly right of pad 4 and
+                         pad 8 - quick cue beside 4, CLEAR beside 8. CLEAR no longer
+                         hangs off the card's far right: it belongs to the bank it
+                         clears. 40 x 24 pads in 44 px cells and 84 x 24 actions in
+                         the 88 px cell give all ten boxes the same 2 px clearance,
+                         and the strip stays 264 px wide and 56 px tall, so nothing
+                         else on the card moves. -->
+                    <Grid Grid.Row="8" Grid.ColumnSpan="3" Margin="0,6,0,0"
+                          SizeChanged="OnCueRowSizeChanged">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="50"/>
                             <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
+                        <!-- Two rows, the second empty until the card is too narrow to
+                             hold the bank and the readouts on one line: then the
+                             readouts drop under the bank (OnCueRowSizeChanged moves
+                             them) and the card grows by that one line. At any width
+                             that fits them side by side the second row is 0 px, so
+                             the row is identical to what it was. -->
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
 
-                        <!-- Top-aligned on the pad bank's first row. 22 px is CLEAR's
-                             height now, so the label centres against the button it
-                             names rather than against the 15 px pads. -->
-                        <Grid Grid.Column="0" Height="22" VerticalAlignment="Top" Margin="0,4,0,0">
+                        <!-- Top-aligned on the bank's first row, in a box as tall
+                             as the action buttons, so the label centres against
+                             the controls it names. -->
+                        <Grid Grid.Column="0" Height="24" VerticalAlignment="Top" Margin="0,4,0,0">
                             <TextBlock Text="CUES" FontSize="9" FontWeight="Bold"
                                        Foreground="{StaticResource TextDimBrush}"
                                        VerticalAlignment="Center"/>
                         </Grid>
 
                         <Border Grid.Column="2" BorderBrush="{StaticResource BorderBrush}"
-                                BorderThickness="1" CornerRadius="3" Padding="2">
-                            <DockPanel>
-                                <!-- Clear mode says so on the control itself: CLEAR
-                                     arms it, the label becomes DONE, and the border
-                                     and weight change with it, so the armed state
-                                     never rests on colour alone. Centred on the
-                                     two-row bank (50 px), not on its first row. -->
-                                <Button DockPanel.Dock="Right" MinWidth="54" Height="22"
-                                        Margin="4,0,0,0" Padding="7,0" FontSize="10" FontWeight="Bold"
-                                        VerticalAlignment="Center"
+                                BorderThickness="1" CornerRadius="3" Padding="2"
+                                HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="44"/>
+                                    <ColumnDefinition Width="44"/>
+                                    <ColumnDefinition Width="44"/>
+                                    <ColumnDefinition Width="44"/>
+                                    <ColumnDefinition Width="88"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="25"/>
+                                    <RowDefinition Height="25"/>
+                                </Grid.RowDefinitions>
+
+                                <ItemsControl Grid.RowSpan="2" Grid.ColumnSpan="5"
+                                              ItemsSource="{Binding Cues.Pads}"
+                                              Width="264" HorizontalAlignment="Left"
+                                              VerticalAlignment="Center">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <!-- The same 5 x 2 cell grid the Border above is
+                                                 drawn on - four 44 px pad cells then the
+                                                 88 px action cell - so a pad lands on the
+                                                 bank's own cell lines. The 25 px rows with
+                                                 24 px boxes keep both rows one height and
+                                                 the 56 px container unchanged. -->
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="44"/>
+                                                    <ColumnDefinition Width="44"/>
+                                                    <ColumnDefinition Width="44"/>
+                                                    <ColumnDefinition Width="44"/>
+                                                    <ColumnDefinition Width="88"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="25"/>
+                                                    <RowDefinition Height="25"/>
+                                                </Grid.RowDefinitions>
+                                            </Grid>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <!-- Slot -> cell. The default is slot 5, the first
+                                                 pad of the bottom row, so 5-8 walk rightwards
+                                                 from column 0; 1-4 name their first-row cell;
+                                                 the quick cue takes the top cell of the
+                                                 action column. The collection's own order
+                                                 (1-8 then the quick cue) is untouched. -->
+                                            <Setter Property="Grid.Row" Value="1"/>
+                                            <Setter Property="Grid.Column" Value="0"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Slot}" Value="0">
+                                                    <Setter Property="Grid.Row" Value="0"/>
+                                                    <Setter Property="Grid.Column" Value="4"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Slot}" Value="1">
+                                                    <Setter Property="Grid.Row" Value="0"/>
+                                                    <Setter Property="Grid.Column" Value="0"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Slot}" Value="2">
+                                                    <Setter Property="Grid.Row" Value="0"/>
+                                                    <Setter Property="Grid.Column" Value="1"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Slot}" Value="3">
+                                                    <Setter Property="Grid.Row" Value="0"/>
+                                                    <Setter Property="Grid.Column" Value="2"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Slot}" Value="4">
+                                                    <Setter Property="Grid.Row" Value="0"/>
+                                                    <Setter Property="Grid.Column" Value="3"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Slot}" Value="6">
+                                                    <Setter Property="Grid.Column" Value="1"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Slot}" Value="7">
+                                                    <Setter Property="Grid.Column" Value="2"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Slot}" Value="8">
+                                                    <Setter Property="Grid.Column" Value="3"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <!-- Margin is local: CuePad's quick-cue trigger
+                                                 sets a left margin that would overrun the
+                                                 fixed slot. -->
+                                            <Button Margin="0"
+                                                    CommandParameter="{Binding}"
+                                                    Command="{Binding DataContext.Cues.PressCommand,
+                                                              RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    ToolTip="{Binding ToolTip}"
+                                                    AutomationProperties.Name="{Binding PadText}">
+                                                <!-- The quick cue is the same pad drawn wide
+                                                     and the one pad drawn as an action: the
+                                                     Tag switches CuePad's frame to a solid
+                                                     bright outline on a filled ground, which
+                                                     is exactly what CLEAR below wears. Face
+                                                     and position stay the shared pad pieces. -->
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource DeckCuePad}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsQuick}" Value="True">
+                                                                <Setter Property="Width" Value="84"/>
+                                                                <Setter Property="Tag" Value="solid"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- CLEAR: the bank's second action, in the bottom
+                                     cell of the same column, directly right of pad 8.
+                                     Shares DeckCueAction with the quick cue, so the
+                                     pair cannot drift apart. Declared after the
+                                     ItemsControl because it owns that one cell: no
+                                     pad maps there. Arming clear mode says so on the
+                                     control itself: the label becomes DONE and the
+                                     button fills with the danger colour, the same
+                                     fill-and-dark-text idiom the MON and CUE pills
+                                     light with, so the armed state never rests on
+                                     colour alone. -->
+                                <Button Grid.Row="1" Grid.Column="4"
                                         Command="{Binding Cues.ToggleClearModeCommand}"
                                         Content="{Binding Cues.ClearModeText}"
                                         ToolTip="Clear mode: while on, pressing a pad removes its cue">
                                     <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                        <Style TargetType="Button"
+                                               BasedOn="{StaticResource DeckCueAction}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Cues.IsClearing}" Value="True">
-                                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-                                                    <Setter Property="BorderBrush" Value="{StaticResource TextDimBrush}"/>
+                                                    <Setter Property="Background" Value="{StaticResource DangerBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}"/>
+                                                    <Setter Property="Foreground" Value="#08131A"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <ItemsControl ItemsSource="{Binding Cues.Pads}"
-                                              Width="220" HorizontalAlignment="Left"
-                                              VerticalAlignment="Center">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <!-- Five per row: 5 x 44 = 220. Nine pads
-                                                 make 5 + 4, so there is no empty
-                                                 tenth cell. The 25 px slot with a
-                                                 24 px pad leaves 0.5 px above and
-                                                 below each row, so both rows render
-                                                 the same height. -->
-                                            <WrapPanel Orientation="Horizontal"
-                                                       ItemWidth="44" ItemHeight="25"/>
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <!-- Margin is local: CuePad's quick-cue
-                                                 trigger sets a left margin that would
-                                                 overrun the fixed slot. -->
-                                            <Button Style="{StaticResource DeckCuePad}"
-                                                    Margin="0"
-                                                    CommandParameter="{Binding}"
-                                                    Command="{Binding DataContext.Cues.PressCommand,
-                                                              RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    ToolTip="{Binding ToolTip}"
-                                                    AutomationProperties.Name="{Binding PadText}"/>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </DockPanel>
+                            </Grid>
                         </Border>
+
+                        <!-- Tempo and output-delay readouts, moved down here on the
+                             operator's call: they were the right end of the tempo
+                             line and of the transport line, and both of those lines
+                             now belong to the fader and the buttons alone. Same
+                             bindings, same controls, regrouped into the bank's two
+                             25 px lines so they sit level with it: BPM - and its
+                             ratio - over DELAY MS, both right-aligned to the card's
+                             edge where CLEAR used to sit.
+
+                             Below 560 px of card this block drops to the row under
+                             the bank, still right-aligned: it needs 228 px of its
+                             own and the label and bank take 328, so at the window's
+                             1040 minimum the two cannot share the line. The tag is
+                             what OnCueRowSizeChanged looks for. -->
+                        <Grid Tag="cue-readout" Grid.Column="3" VerticalAlignment="Center"
+                              HorizontalAlignment="Right" Margin="16,0,0,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="25"/>
+                                <RowDefinition Height="25"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Orientation="Horizontal"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding BpmText}" FontFamily="Consolas"
+                                           FontSize="17" FontWeight="Bold" MinWidth="72"
+                                           TextAlignment="Right" VerticalAlignment="Center"
+                                           ToolTip="BPM the deck is producing right now"/>
+                                <TextBlock Text="{Binding TempoRatio, StringFormat={}{0:F3}}"
+                                           FontFamily="Consolas" FontSize="11" Width="44"
+                                           Margin="8,0,0,0" TextAlignment="Right"
+                                           VerticalAlignment="Center"
+                                           ToolTip="Playback ratio (1.000 = original tempo)">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsTempoModified}" Value="True">
+                                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <StackPanel Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center">
+                                    <RepeatButton Style="{StaticResource StepperNudge}"
+                                                  Delay="400" Interval="120"
+                                                  Content="&#x2212;"
+                                                  Command="{Binding NudgeTempoCommand}" CommandParameter="-0.5"
+                                                  ToolTip="Slow down by 0.5%"/>
+                                    <Button Width="22" Height="18" Margin="3,0" Padding="0"
+                                            FontSize="9" FontWeight="Bold" Content="0"
+                                            Command="{Binding CenterTempoCommand}"
+                                            IsEnabled="{Binding IsTempoModified}"
+                                            ToolTip="Auto-centre: back to the track's original tempo">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsTempoModified}" Value="True">
+                                                        <Setter Property="Foreground" Value="{DynamicResource DeckAccent}"/>
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource DeckAccent}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                    <RepeatButton Style="{StaticResource StepperNudge}"
+                                                  Delay="400" Interval="120"
+                                                  Content="+"
+                                                  Command="{Binding NudgeTempoCommand}" CommandParameter="0.5"
+                                                  ToolTip="Speed up by 0.5%"/>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <StackPanel Grid.Row="1" Orientation="Horizontal"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <TextBlock Text="DELAY MS" FontSize="9" Margin="0,0,6,0"
+                                           Foreground="{StaticResource TextDimBrush}"
+                                           VerticalAlignment="Center"/>
+                                <RepeatButton Style="{StaticResource StepperNudge}"
+                                              Delay="400" Interval="150"
+                                              Content="&#x2212;"
+                                              Command="{Binding NudgeOutputDelayCommand}" CommandParameter="-5"
+                                              ToolTip="Delay this deck 5 ms less"/>
+                                <TextBox Width="56" Margin="3,0"
+                                         TextAlignment="Center" FontSize="10"
+                                         MinHeight="18" Padding="4,0"
+                                         VerticalAlignment="Center"
+                                         Text="{Binding OutputDelayMs, UpdateSourceTrigger=LostFocus, StringFormat=F0}"
+                                         ToolTip="Output delay: this deck's audio reaches the output this many milliseconds late"/>
+                                <RepeatButton Style="{StaticResource StepperNudge}"
+                                              Delay="400" Interval="150"
+                                              Content="+"
+                                              Command="{Binding NudgeOutputDelayCommand}" CommandParameter="5"
+                                              ToolTip="Delay this deck 5 ms more"/>
+                            </StackPanel>
+                        </Grid>
                     </Grid>
+
                 </Grid>
             </Border>
         </DataTemplate>
@@ -859,10 +1030,6 @@
                                       Content="DEV" Click="OnDevicesToggleClick"
                                       AutomationProperties.Name="Device pickers panel"
                                       ToolTip="Device pickers: monitor output and the physical endpoints"/>
-                        <ToggleButton x:Name="RailActivityToggle" Style="{StaticResource RailButton}"
-                                      Content="ACT" Margin="0" Click="OnActivityToggleClick"
-                                      AutomationProperties.Name="Activity queue panel"
-                                      ToolTip="Activity queue: jobs, downloads and the log"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -877,23 +1044,19 @@
                  Rows are the two things that never leave the surface (decks and their
                  transport, folders), then the document switcher, then the dock. -->
             <Grid Grid.Column="2" x:Name="CentreHost" Margin="6,0,6,0">
-                <!-- Three rows: the deck block (cards, transport, crossfader), the
-                     C4 seam and the waveform strip. The documents band that used to
-                     sit below both is gone: every document is a dock panel now (LIB,
-                     LYRIC, MIX, ROUTE, SRC, VIRT, DEV), so the only two sides left
-                     to trade are the deck block and the capped waveform. -->
-                <!-- C4 sits between the deck block and the waveforms. The deck block
-                     keeps the star so a deliberately shortened waveform hands its
-                     height to the cards (an operator choice, not the default). At the
-                     default position the waveform band is sized to take every spare
-                     pixel, so the deck block lands exactly on its measured floor and
-                     the cards are 276 px tall instead of stretching into dead space.
-                     That floor is what makes the shell scroll rather than clip when
-                     the window is too short. -->
+                <!-- Two rows: the deck block, then the activity console. Nothing in
+                     the centre column keeps a star row any more: ShellScroll measures
+                     its content at infinite height, where a star row degrades to its
+                     content anyway, so the spare height a taller window gives back is
+                     written as a pixel height on the console's row in code (see
+                     ApplyActivityBand) instead of being claimed by a star.
+                     The documents band that used to sit below the block is gone: every
+                     document is a dock panel now (LIB, LYRIC, MIX, ROUTE, SRC, VIRT,
+                     DEV). -->
                 <Grid.RowDefinitions>
-                    <RowDefinition x:Name="DeckBlockRow" Height="*" MinHeight="418"/>    <!-- decks, transport, crossfader -->
-                    <RowDefinition Height="16"/>                                        <!-- C4 splitter -->
-                    <RowDefinition x:Name="WaveformRow" Height="Auto" MinHeight="52"/>  <!-- waveforms -->
+                    <RowDefinition x:Name="DeckBlockRow" Height="Auto" MinHeight="418"/>  <!-- decks, waveform, transport, crossfader -->
+                    <RowDefinition Height="16"/>                                          <!-- activity seam -->
+                    <RowDefinition x:Name="ActivityRow" Height="Auto" MinHeight="140"/>   <!-- activity console -->
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>                  <!-- the centre column -->
@@ -903,25 +1066,34 @@
              The deck cards hold controls only: the two waveforms live in one shared
              full-width strip directly below them (A over B), so the peaks read at
              the full width of the window and the two decks line up beat for beat.
-             The cards sit at their measured content height; the transport and
-             crossfader stay content-sized until their seam is dragged. The waveform
-             is the only element that takes spare height by default, and C2, C3 and
-             C4 are all real seams. -->
+             The cards sit at their measured content height, and so do the transport
+             and the crossfader; the waveform strip takes the height RoomForWaveform
+             gives it, and the console under the whole block owns the leftover. All
+             four seams are real. -->
         <Grid Grid.Row="0">
-            <!-- C2 (deck cards / transport) and C3 (transport / crossfader) are real
-                 seams: the target row is content-sized until a drag gives it a pixel
-                 height, so a fresh install looks as before and a drag grows the band
-                 below the bar. Both bars fill their whole 16 px row. -->
+            <!-- Four real seams. The target row keeps its content height until a
+                 drag gives it a pixel height, so a fresh install looks as before and
+                 a drag grows the band below the bar; every bar fills its whole 16 px
+                 row.
+
+                 Order: cards, waveform strip, transport, crossfader. The waveform is
+                 directly under the cards now, where the two decks share one full
+                 width for their peaks, and the console below the crossfader is what
+                 owns the leftover height. The cards row is Auto at the card's
+                 measured height and never a star: a taller window must not stretch
+                 the cards, and a shorter one must not clip them. -->
             <Grid.RowDefinitions>
-                <RowDefinition x:Name="DeckCardsRow" Height="*" MinHeight="276"/>   <!-- deck cards -->
-                <RowDefinition Height="16"/>                                        <!-- C2 splitter -->
-                <RowDefinition x:Name="TransportRow" Height="Auto" MinHeight="46"/> <!-- transport -->
-                <RowDefinition Height="16"/>                                        <!-- C3 splitter -->
-                <RowDefinition x:Name="CrossfaderRow" Height="Auto" MinHeight="44"/><!-- crossfader -->
+                <RowDefinition x:Name="DeckCardsRow" Height="Auto" MinHeight="276"/>  <!-- deck cards -->
+                <RowDefinition Height="16"/>                                         <!-- waveform seam -->
+                <RowDefinition x:Name="WaveformRow" Height="Auto" MinHeight="52"/>   <!-- waveform strip -->
+                <RowDefinition Height="16"/>                                         <!-- transport seam -->
+                <RowDefinition x:Name="TransportRow" Height="Auto" MinHeight="46"/>  <!-- transport -->
+                <RowDefinition Height="16"/>                                         <!-- crossfader seam -->
+                <RowDefinition x:Name="CrossfaderRow" Height="Auto" MinHeight="44"/> <!-- crossfader -->
             </Grid.RowDefinitions>
 
-            <shell:ShellSplitter x:Name="TransportSeam" Grid.Row="1"/>
-            <shell:ShellSplitter x:Name="CrossfaderSeam" Grid.Row="3"/>
+            <shell:ShellSplitter x:Name="TransportSeam" Grid.Row="3"/>
+            <shell:ShellSplitter x:Name="CrossfaderSeam" Grid.Row="5"/>
 
         <!-- ================= Decks ================= -->
         <!-- Three columns: a card, the mix EQ, a card. The middle column was a 12 px
@@ -934,10 +1106,11 @@
              shrinking to fit it. The faders stay horizontal because the shared slider
              style's tick bar (clickable marks, the recentre detent) is drawn along the
              groove; a vertical fader would need a second implementation of it. -->
-        <!-- No VerticalAlignment="Top": the cards row is the deck block's star, so the
-             cards take the height the capped waveform band leaves over instead of a
-             bare strip of window background opening under them. -->
-        <Grid Grid.Row="0">
+        <!-- The cards row is Auto at the card's measured height, not a star: the card
+             is a fixed set of controls and any extra height inside it would only be
+             dead background. UpdateMeasuredFloors writes MinHeight from the template's
+             own desired height, so the row is never shorter than what it draws. -->
+        <Grid x:Name="DeckCardsHost" Grid.Row="0" UseLayoutRounding="True">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="12"/>
@@ -973,526 +1146,547 @@
                  crossfader strip instead of crowding either. -->
         </Grid>
 
+            <!-- ================= Stacked waveforms =================
+                 One shared strip: deck A's waveform on top, deck B's directly under it,
+                 each full width with its own playhead and its karaoke sub-stem tucked
+                 beneath it. The canvases are the same control the deck cards used to
+                 hold - same Tag ("primary"/"karaoke"), same Loaded/SizeChanged handlers -
+                 so MainWindow.xaml.cs draws them exactly as before; only their parent
+                 and therefore their width changed.
+                 It sits directly under the cards - the peaks read as the deck's own
+                 display - and above the transport, so the two bands the operator drives
+                 from stay together. -->
+            <!-- The waveform seam: between the cards and the strip. No margin: the
+                 splitter stretches to the whole 16 px row, so all of it drags. -->
+            <shell:ShellSplitter x:Name="WaveformSeam" Grid.Row="1"/>
 
-        <!-- ================= Crossfader =================
-             One fader, equal-power curve: centre plays both decks at -3 dB, the
-             ends isolate A and B. Per-deck volume still multiplies in.
-             The snap buttons write the same bound property a drag does, so the
-             fader moves (and a running crossfade ramp is cancelled) exactly as if
-             a hand had grabbed it. -->
-        <Border Grid.Row="4" Style="{StaticResource Card}" Padding="12,2" Margin="0,6,0,0">
-            <Border.Resources>
-                <Style x:Key="CrossfaderSnapButton" TargetType="Button"
-                       BasedOn="{StaticResource {x:Type Button}}">
-                    <Setter Property="Width" Value="20"/>
-                    <Setter Property="Height" Value="20"/>
-                    <Setter Property="Padding" Value="0"/>
-                    <Setter Property="FontSize" Value="9"/>
-                    <Setter Property="FontWeight" Value="Bold"/>
-                    <Setter Property="VerticalAlignment" Value="Center"/>
-                </Style>
+            <Border Grid.Row="2" Style="{StaticResource Card}" Padding="8,4" Margin="0,6,0,0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>   <!-- deck A -->
+                        <RowDefinition Height="*"/>   <!-- deck B -->
+                    </Grid.RowDefinitions>
 
-            </Border.Resources>
-            <!-- Centred for the same reason as the transport: a vertical StackPanel
-                 pins its child to the top, so extra C3 height became dead space
-                 below. At the default height the content box equals this StackPanel's
-                 height, so nothing moves. -->
-            <StackPanel VerticalAlignment="Center">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <!-- The right-hand group (karaoke pill, mic, master) is about
-                         575 px wide. Equal * side columns capped it at ~526 at a
-                         1500 window and ~476 at 1400, and a right-aligned child
-                         wider than its column is arranged past it, not clipped:
-                         at 1500 the pill drew over the B snap button and read
-                         "ARAOKE", at 1400 it fell out of the slot entirely.
-                         Star plus a 665 floor pins the column to the group's
-                         real width, so it can never overflow, and still lets it
-                         grow with the card. The floor grew from 575 when the
-                         "MIC 1" label became the microphone dropdown: 128 px of
-                         combo where 40 px of text used to sit. Centring needs
-                         2*665 + 384 = 1714 px of card (a ~1780 window); from
-                         there up both stars stay equal and the fader is exactly
-                         centred again, instead of drifting right the way an Auto
-                         column did. Below it the min wins over the star split and
-                         the left column gives up the difference: 49 px left of
-                         card centre at 1580 becomes ~139 px at 1518, which is
-                         still inside the column the crossfader sits in. -->
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*" MinWidth="420"/>
-                </Grid.ColumnDefinitions>
+                    <!-- ===== Deck A ===== -->
+                    <Grid Grid.Row="0" DataContext="{Binding DeckA}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
 
-                <!-- Transition status: live state, not a control. Collapsed
-                     whenever no transition is running. -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
-                            Visibility="{Binding IsTransitioning, Converter={StaticResource BoolToVisibility}}">
-                    <Ellipse Width="6" Height="6" Margin="0,0,7,0" VerticalAlignment="Center"
-                             Fill="{StaticResource AccentABrush}"/>
-                    <TextBlock Text="{Binding TransitionText}" FontSize="10"
-                               Foreground="{StaticResource TextBrush}"
-                               TextTrimming="CharacterEllipsis" MaxWidth="230"
-                               ToolTip="{Binding TransitionText}"/>
-                </StackPanel>
+                        <Grid Grid.Row="0">
+                            <!-- Quiet bed so the peaks and the beat ticks read against
+                                 the panel instead of floating on it. -->
+                            <Border CornerRadius="3" IsHitTestVisible="False">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#10151D" Offset="0"/>
+                                        <GradientStop Color="#0A0C10" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                            </Border>
+                            <Canvas x:Name="WaveformA" MinHeight="30" ClipToBounds="True" Tag="primary"
+                                    Cursor="Hand" Background="Transparent"
+                                    Loaded="OnDeckWaveformLoaded"
+                                    SizeChanged="OnDeckWaveformSizeChanged"
+                                    MouseLeftButtonDown="OnDeckWaveformMouseDown"
+                                    MouseMove="OnDeckWaveformMouseMove"
+                                    MouseLeftButtonUp="OnDeckWaveformMouseUp"
+                                    LostMouseCapture="OnDeckWaveformLostCapture"/>
+                            <TextBlock Text="A" Margin="7,2,0,0" FontSize="11" FontWeight="Black"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top"
+                                       Foreground="{StaticResource AccentABrush}"
+                                       IsHitTestVisible="False"/>
+                            <TextBlock Text="{Binding Bpm, StringFormat={}{0:0}}"
+                                       Margin="0,3,7,0" FontSize="9" FontFamily="Consolas"
+                                       HorizontalAlignment="Right" VerticalAlignment="Top"
+                                       Foreground="{StaticResource TextDimBrush}"
+                                       IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <!-- No tempo analysis, no number: the card's
+                                                 BPM readout already says "BPM —". -->
+                                            <DataTrigger Binding="{Binding Bpm}" Value="0">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
 
-                <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <DockPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock Text="A" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
-                                   Foreground="{StaticResource AccentABrush}" Margin="0,0,10,0"/>
-                        <Slider x:Name="CrossfaderSlider" Width="340" VerticalAlignment="Center"
-                                Minimum="0" Maximum="1"
-                                SmallChange="0.01" LargeChange="0.1"
-                                Value="{Binding Crossfader, Mode=TwoWay}"
-                                ToolTip="Crossfader: left = deck A, centre = both, right = deck B"/>
-                        <TextBlock Text="B" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
-                                   Foreground="{StaticResource AccentBBrush}" Margin="10,0,0,0"/>
-                    </DockPanel>
-
-                    <!-- Snaps on the fader's own 340 px track: A under its left end,
-                         Centre under the middle, B under its right end. Keeping the
-                         strip the slider's width is what stops the buttons from
-                         widening the card and reflowing the fader. -->
-                    <Grid Width="340" Margin="0,2,0,0" HorizontalAlignment="Center">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Button Grid.Column="0" HorizontalAlignment="Left"
-                                Style="{StaticResource CrossfaderSnapButton}"
-                                Content="A" Foreground="{StaticResource AccentABrush}"
-                                Command="{Binding SnapCrossfaderACommand}"
-                                AutomationProperties.Name="Crossfader A"
-                                ToolTip="Deck A"/>
-                        <Button Grid.Column="1" HorizontalAlignment="Center"
-                                Style="{StaticResource CrossfaderSnapButton}"
-                                Content="C"
-                                Command="{Binding SnapCrossfaderCentreCommand}"
-                                AutomationProperties.Name="Crossfader Centre"
-                                ToolTip="Centre"/>
-                        <Button Grid.Column="2" HorizontalAlignment="Right"
-                                Style="{StaticResource CrossfaderSnapButton}"
-                                Content="B" Foreground="{StaticResource AccentBBrush}"
-                                Command="{Binding SnapCrossfaderBCommand}"
-                                AutomationProperties.Name="Crossfader B"
-                                ToolTip="Deck B"/>
+                        <Canvas Grid.Row="1" x:Name="KaraokeWaveformA" Height="12" Margin="0,2,0,0"
+                                ClipToBounds="True" Tag="karaoke"
+                                Visibility="{Binding HasKaraoke, Converter={StaticResource BoolToVisibility}}"
+                                Loaded="OnDeckWaveformLoaded"
+                                SizeChanged="OnDeckWaveformSizeChanged"/>
                     </Grid>
-                </StackPanel>
 
-                <!-- Master level: deliberately smaller than the fader it sits
-                     beside, because the crossfader is still the primary control. -->
-                <WrapPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right"
-                            VerticalAlignment="Center">
+                    <!-- ===== Deck B ===== -->
+                    <Grid Grid.Row="1" DataContext="{Binding DeckB}" Margin="0,4,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
 
-                    <!-- Talk-over mic: app-domain gain (the Windows recording
-                         level is never touched), a voice-only monitor send that
-                         is off by default (open speakers + live mic = feedback)
-                         and a mute that closes the voice without closing the
-                         device. Fits on the master row, so the 1400x900 stack
-                         does not grow a row. -->
-                    <!-- The microphone picker, its gain and its peak meter used to
-                         sit here and are now the strip rack in the SRC panel:
-                         two pickers over one setting is how the two disagree, and
-                         the strip is source configuration, not something pressed
-                         mid-mix. MON and MUTE stay: they are the monitor gate. -->
-                    <ToggleButton Style="{StaticResource MicToggle}" Width="34" Content="MON"
-                                  Margin="0,0,4,0"
-                                  IsChecked="{Binding MicMonitorEnabled, Mode=TwoWay}"
-                                  AutomationProperties.Name="Microphone monitor"
-                                  ToolTip="Also send the voice to the monitor output. Headphones only: an open speaker plus a live mic feeds back."/>
-                    <ToggleButton Style="{StaticResource MicToggle}" Width="38" Content="MUTE"
-                                  Margin="0,0,12,0"
-                                  IsChecked="{Binding MicMuted, Mode=TwoWay}"
-                                  AutomationProperties.Name="Microphone mute"
-                                  ToolTip="Mute the talk-over microphone"/>
+                        <Grid Grid.Row="0">
+                            <Border CornerRadius="3" IsHitTestVisible="False">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#10151D" Offset="0"/>
+                                        <GradientStop Color="#0A0C10" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                            </Border>
+                            <Canvas x:Name="WaveformB" MinHeight="30" ClipToBounds="True" Tag="primary"
+                                    Cursor="Hand" Background="Transparent"
+                                    Loaded="OnDeckWaveformLoaded"
+                                    SizeChanged="OnDeckWaveformSizeChanged"
+                                    MouseLeftButtonDown="OnDeckWaveformMouseDown"
+                                    MouseMove="OnDeckWaveformMouseMove"
+                                    MouseLeftButtonUp="OnDeckWaveformMouseUp"
+                                    LostMouseCapture="OnDeckWaveformLostCapture"/>
+                            <TextBlock Text="B" Margin="7,2,0,0" FontSize="11" FontWeight="Black"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top"
+                                       Foreground="{StaticResource AccentBBrush}"
+                                       IsHitTestVisible="False"/>
+                            <TextBlock Text="{Binding Bpm, StringFormat={}{0:0}}"
+                                       Margin="0,3,7,0" FontSize="9" FontFamily="Consolas"
+                                       HorizontalAlignment="Right" VerticalAlignment="Top"
+                                       Foreground="{StaticResource TextDimBrush}"
+                                       IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Bpm}" Value="0">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
 
-                    <TextBlock Text="MASTER" FontSize="9" VerticalAlignment="Center" Margin="0,0,7,0"
-                               Foreground="{StaticResource TextDimBrush}"/>
-                    <Slider Width="130" VerticalAlignment="Center"
-                            Minimum="0" Maximum="1.2"
-                            SmallChange="0.01" LargeChange="0.1"
-                            Value="{Binding MasterVolume, Mode=TwoWay}"
-                            ToolTip="Master output: 100% = unity, up to 120%"/>
-                    <TextBlock Text="{Binding MasterVolume, StringFormat={}{0:0%}}"
-                               FontFamily="Consolas" FontSize="10" Width="38"
-                               Margin="7,0,4,0" TextAlignment="Right" VerticalAlignment="Center"
-                               Foreground="{StaticResource TextDimBrush}"
-                               ToolTip="Master output level"/>
-                    <Button Content="&#x21BA;" Width="20" Height="18" Padding="0" FontSize="10"
-                            Command="{Binding ResetMasterVolumeCommand}"
-                            ToolTip="Reset master to 100%"/>
-                    <!-- Panic lives on the surface, not in the dock: it is pressed in the
-                         second something goes wrong, and a tab away is a second too far. -->
-                    <Button Content="STOP ALL" Height="18" Padding="8,0" FontSize="9"
-                            Margin="12,0,0,0"
-                            Foreground="{StaticResource DangerBrush}"
-                            Command="{Binding Soundboard.StopAllCommand}"
-                            AutomationProperties.Name="Panic: silence every soundboard pad"
-                            ToolTip="Panic. Silences every soundboard pad. The decks keep playing."/>
-                </WrapPanel>
-            </Grid>
+                        <Canvas Grid.Row="1" x:Name="KaraokeWaveformB" Height="12" Margin="0,2,0,0"
+                                ClipToBounds="True" Tag="karaoke"
+                                Visibility="{Binding HasKaraoke, Converter={StaticResource BoolToVisibility}}"
+                                Loaded="OnDeckWaveformLoaded"
+                                SizeChanged="OnDeckWaveformSizeChanged"/>
+                    </Grid>
+                </Grid>
+            </Border>
 
-            <!-- ================= Channel strips =================
-                 The microphone's own surface, grown from the row above rather than opened as a
-                 second window: the row picks the device and owns its gain, monitor send and
-                 mute; the rack edits the strip that device runs through, pre-send. Strip
-                 buttons stay visible the way a Wave Link channel column does; the controls band
-                 belongs to the selected strip and collapses to a single row.
 
-                 Every value is the engine's applied parameter, re-read at 2 Hz from
-                 MicMixer.SnapshotStrips. Every write posts one render-queue action - the path
-                 the HTTP API takes - so nothing here touches a filter from the UI thread.
-                 Numbers sit in fixed-width right-aligned columns so a change never reflows the
-                 row. Double-click a value or its fader to return it to neutral. -->
-        </StackPanel>
-        </Border>
+          <!-- ================= Crossfader =================
+               One fader, equal-power curve: centre plays both decks at -3 dB, the
+               ends isolate A and B. Per-deck volume still multiplies in.
+               The snap buttons write the same bound property a drag does, so the
+               fader moves (and a running crossfade ramp is cancelled) exactly as if
+               a hand had grabbed it. -->
+          <Border x:Name="CrossfaderCard" Grid.Row="6" Style="{StaticResource Card}"
+                Padding="12,2" Margin="0,6,0,0" UseLayoutRounding="True">
+              <Border.Resources>
+                  <Style x:Key="CrossfaderSnapButton" TargetType="Button"
+                         BasedOn="{StaticResource {x:Type Button}}">
+                      <Setter Property="Width" Value="20"/>
+                      <Setter Property="Height" Value="20"/>
+                      <Setter Property="Padding" Value="0"/>
+                      <Setter Property="FontSize" Value="9"/>
+                      <Setter Property="FontWeight" Value="Bold"/>
+                      <Setter Property="VerticalAlignment" Value="Center"/>
+                  </Style>
 
-        <!-- ================= Unified transport =================
-             Order in the deck block is now: deck cards, this transport,
-             crossfader/mic/master, waveforms. These act on the active deck (the
-             deck the lyrics clock follows). -->
-        <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,6,0,0" Padding="12,6">
-            <!-- Centred, not stretched: the row is content-sized until C2 is dragged.
-                 At the default height this is a no-op (the content box equals this
-                 Grid's 40 px of controls); extra height then splits evenly above and
-                 below instead of all landing under the controls. -->
-            <Grid VerticalAlignment="Center">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+              </Border.Resources>
+              <!-- Centred for the same reason as the transport: a vertical StackPanel
+                   pins its child to the top, so extra C3 height became dead space
+                   below. At the default height the content box equals this StackPanel's
+                   height, so nothing moves. -->
+              <StackPanel VerticalAlignment="Center">
+              <Grid>
+                  <Grid.ColumnDefinitions>
+                      <!-- The right-hand group (karaoke pill, mic, master) is about
+                           575 px wide. Equal * side columns capped it at ~526 at a
+                           1500 window and ~476 at 1400, and a right-aligned child
+                           wider than its column is arranged past it, not clipped:
+                           at 1500 the pill drew over the B snap button and read
+                           "ARAOKE", at 1400 it fell out of the slot entirely.
+                           Star plus a 665 floor pins the column to the group's
+                           real width, so it can never overflow, and still lets it
+                           grow with the card. The floor grew from 575 when the
+                           "MIC 1" label became the microphone dropdown: 128 px of
+                           combo where 40 px of text used to sit. Centring needs
+                           2*665 + 384 = 1714 px of card (a ~1780 window); from
+                           there up both stars stay equal and the fader is exactly
+                           centred again, instead of drifting right the way an Auto
+                           column did. Below it the min wins over the star split and
+                           the left column gives up the difference: 49 px left of
+                           card centre at 1580 becomes ~139 px at 1518, which is
+                           still inside the column the crossfader sits in. -->
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*" MinWidth="420"/>
+                  </Grid.ColumnDefinitions>
 
-                <!-- Transport buttons -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal">
-                    <!-- One press restarts, a second press inside 450 ms steps back
-                         a track. Two behaviours on one button, as on a CD deck. -->
-                    <Button Style="{StaticResource TransportButton}" Content="&#x23EE;"
-                            Margin="0,0,4,0" Click="OnPreviousPress"
-                            ToolTip="Restart this track. Press again for the previous track."/>
-                    <Button Style="{StaticResource TransportButton}" Content="&#x23EA;"
-                            ToolTip="Rewind 10s on the active deck" Command="{Binding RewindCommand}"/>
-                    <Button x:Name="PlayButton" Style="{StaticResource TransportButton}" Width="64"
-                            Margin="6,0" FontSize="20" Command="{Binding PlayPauseCommand}"/>
-                    <Button Style="{StaticResource TransportButton}" Content="&#x23F9;"
-                            ToolTip="Stop the active deck" Command="{Binding StopCommand}"/>
-                    <Button Style="{StaticResource TransportButton}" Content="&#x23E9;" Margin="6,0,0,0"
-                            ToolTip="Fast forward 10s on the active deck" Command="{Binding FastForwardCommand}"/>
-                </StackPanel>
+                  <!-- Transition status: live state, not a control. Collapsed
+                       whenever no transition is running. -->
+                  <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
+                              Visibility="{Binding IsTransitioning, Converter={StaticResource BoolToVisibility}}">
+                      <Ellipse Width="6" Height="6" Margin="0,0,7,0" VerticalAlignment="Center"
+                               Fill="{StaticResource AccentABrush}"/>
+                      <TextBlock Text="{Binding TransitionText}" FontSize="10"
+                                 Foreground="{StaticResource TextBrush}"
+                                 TextTrimming="CharacterEllipsis" MaxWidth="230"
+                                 ToolTip="{Binding TransitionText}"/>
+                  </StackPanel>
 
-                <!-- Position readout -->
-                <TextBlock Grid.Column="1" Text="{Binding PositionText}" FontFamily="Consolas"
-                           FontSize="16" VerticalAlignment="Center" Margin="18,0,10,0"/>
+                  <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                      <DockPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                          <TextBlock Text="A" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
+                                     Foreground="{StaticResource AccentABrush}" Margin="0,0,10,0"/>
+                          <Slider x:Name="CrossfaderSlider" Width="340" VerticalAlignment="Center"
+                                  Minimum="0" Maximum="1"
+                                  SmallChange="0.01" LargeChange="0.1"
+                                  Value="{Binding Crossfader, Mode=TwoWay}"
+                                  ToolTip="Crossfader: left = deck A, centre = both, right = deck B"/>
+                          <TextBlock Text="B" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"
+                                     Foreground="{StaticResource AccentBBrush}" Margin="10,0,0,0"/>
+                      </DockPanel>
 
-                <!-- Active deck seek bar -->
-                <Slider x:Name="SeekBar" Grid.Column="2" VerticalAlignment="Center"
-                        Minimum="0" Maximum="{Binding DurationSeconds}"
-                        Value="{Binding PositionSeconds, Mode=TwoWay}"/>
+                      <!-- Snaps on the fader's own 340 px track: A under its left end,
+                           Centre under the middle, B under its right end. Keeping the
+                           strip the slider's width is what stops the buttons from
+                           widening the card and reflowing the fader. -->
+                      <Grid Width="340" Margin="0,2,0,0" HorizontalAlignment="Center">
+                          <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*"/>
+                              <ColumnDefinition Width="*"/>
+                              <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <Button Grid.Column="0" HorizontalAlignment="Left"
+                                  Style="{StaticResource CrossfaderSnapButton}"
+                                  Content="A" Foreground="{StaticResource AccentABrush}"
+                                  Command="{Binding SnapCrossfaderACommand}"
+                                  AutomationProperties.Name="Crossfader A"
+                                  ToolTip="Deck A"/>
+                          <Button Grid.Column="1" HorizontalAlignment="Center"
+                                  Style="{StaticResource CrossfaderSnapButton}"
+                                  Content="C"
+                                  Command="{Binding SnapCrossfaderCentreCommand}"
+                                  AutomationProperties.Name="Crossfader Centre"
+                                  ToolTip="Centre"/>
+                          <Button Grid.Column="2" HorizontalAlignment="Right"
+                                  Style="{StaticResource CrossfaderSnapButton}"
+                                  Content="B" Foreground="{StaticResource AccentBBrush}"
+                                  Command="{Binding SnapCrossfaderBCommand}"
+                                  AutomationProperties.Name="Crossfader B"
+                                  ToolTip="Deck B"/>
+                      </Grid>
+                  </StackPanel>
 
-                <TextBlock Grid.Column="3" Text="{Binding DurationText}" FontFamily="Consolas"
-                           FontSize="16" VerticalAlignment="Center" Margin="10,0,18,0"
-                           Foreground="{StaticResource TextDimBrush}"/>
+                  <!-- Master level: deliberately smaller than the fader it sits
+                       beside, because the crossfader is still the primary control. -->
+                  <WrapPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                              VerticalAlignment="Center">
 
-                <!-- Pair cues, deck activation, link and sync switches -->
-                <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
-                    <!-- Link and sync switches. Each carries a state glyph column
-                         of fixed width, so engaged and disengaged differ by text
-                         and weight as well as by tint, and nothing shifts sideways
-                         when one is pressed. -->
-                    <StackPanel.Resources>
-                        <Style x:Key="SyncSwitch" TargetType="ToggleButton">
-                            <Setter Property="Height" Value="26"/>
-                            <Setter Property="FontSize" Value="9"/>
-                            <Setter Property="FontWeight" Value="Bold"/>
-                            <Setter Property="Padding" Value="6,2"/>
-                            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
-                            <Setter Property="Background" Value="{StaticResource PanelAltBrush}"/>
-                            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
-                            <Setter Property="BorderThickness" Value="1"/>
-                            <Setter Property="Cursor" Value="Hand"/>
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="ToggleButton">
-                                        <Border x:Name="bd" Background="{TemplateBinding Background}"
-                                                BorderBrush="{TemplateBinding BorderBrush}"
-                                                BorderThickness="{TemplateBinding BorderThickness}"
-                                                CornerRadius="3">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
-                                                        Margin="{TemplateBinding Padding}">
-                                                <TextBlock x:Name="state" Text="" Width="12"
-                                                           FontFamily="Consolas" FontSize="10"
-                                                           VerticalAlignment="Center"/>
-                                                <ContentPresenter VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsChecked" Value="True">
-                                                <Setter TargetName="state" Property="Text" Value="&#x2713;"/>
-                                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-                                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource TextDimBrush}"/>
-                                            </Trigger>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource TextBrush}"/>
-                                            </Trigger>
-                                            <Trigger Property="IsEnabled" Value="False">
-                                                <Setter Property="Opacity" Value="0.45"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </StackPanel.Resources>
+                      <!-- Talk-over mic: app-domain gain (the Windows recording
+                           level is never touched), a voice-only monitor send that
+                           is off by default (open speakers + live mic = feedback)
+                           and a mute that closes the voice without closing the
+                           device. Fits on the master row, so the 1400x900 stack
+                           does not grow a row. -->
+                      <!-- The microphone picker, its gain and its peak meter used to
+                           sit here and are now the strip rack in the SRC panel:
+                           two pickers over one setting is how the two disagree, and
+                           the strip is source configuration, not something pressed
+                           mid-mix. MON and MUTE stay: they are the monitor gate. -->
+                      <ToggleButton Style="{StaticResource MicToggle}" Width="34" Content="MON"
+                                    Margin="0,0,4,0"
+                                    IsChecked="{Binding MicMonitorEnabled, Mode=TwoWay}"
+                                    AutomationProperties.Name="Microphone monitor"
+                                    ToolTip="Also send the voice to the monitor output. Headphones only: an open speaker plus a live mic feeds back."/>
+                      <ToggleButton Style="{StaticResource MicToggle}" Width="38" Content="MUTE"
+                                    Margin="0,0,12,0"
+                                    IsChecked="{Binding MicMuted, Mode=TwoWay}"
+                                    AutomationProperties.Name="Microphone mute"
+                                    ToolTip="Mute the talk-over microphone"/>
 
-                    <!-- ================= Pair cue bank =================
-                         The karaoke pair's own bank: one position, both decks, and it
-                         lives in this row because a row of pads costs zero vertical
-                         height here - the row is already 40 px tall for the transport
-                         buttons, so the pads are 34 px inside a 36 px cluster. A new row
-                         would have cost 40. It is a secondary bank and reads as one: the
-                         same CuePad, the same dashed frame, a 34 px box against the 40 px
-                         transport buttons, and it only exists while a pair is loaded,
-                         because with one deck loaded the pads would be half a bank and
-                         the deck's own bank already covers that.
-                         Bindings mirror the deck bank (Pads / Press / ToggleClearMode)
-                         so pressing, clear mode and the tooltips behave identically. -->
+                      <TextBlock Text="MASTER" FontSize="9" VerticalAlignment="Center" Margin="0,0,7,0"
+                                 Foreground="{StaticResource TextDimBrush}"/>
+                      <Slider Width="130" VerticalAlignment="Center"
+                              Minimum="0" Maximum="1.2"
+                              SmallChange="0.01" LargeChange="0.1"
+                              Value="{Binding MasterVolume, Mode=TwoWay}"
+                              ToolTip="Master output: 100% = unity, up to 120%"/>
+                      <TextBlock Text="{Binding MasterVolume, StringFormat={}{0:0%}}"
+                                 FontFamily="Consolas" FontSize="10" Width="38"
+                                 Margin="7,0,4,0" TextAlignment="Right" VerticalAlignment="Center"
+                                 Foreground="{StaticResource TextDimBrush}"
+                                 ToolTip="Master output level"/>
+                      <Button Content="&#x21BA;" Width="20" Height="18" Padding="0" FontSize="10"
+                              Command="{Binding ResetMasterVolumeCommand}"
+                              ToolTip="Reset master to 100%"/>
+                      <!-- Panic lives on the surface, not in the dock: it is pressed in the
+                           second something goes wrong, and a tab away is a second too far. -->
+                      <Button Content="STOP ALL" Height="18" Padding="8,0" FontSize="9"
+                              Margin="12,0,0,0"
+                              Foreground="{StaticResource DangerBrush}"
+                              Command="{Binding Soundboard.StopAllCommand}"
+                              AutomationProperties.Name="Panic: silence every soundboard pad"
+                              ToolTip="Panic. Silences every soundboard pad. The decks keep playing."/>
+                  </WrapPanel>
+              </Grid>
 
-                    <Button Content="A" FontSize="10" Padding="8,3" Margin="0,0,4,0"
-                            Command="{Binding SelectDeckACommand}"
-                            ToolTip="Make deck A the active deck (seek bar + lyrics clock). Drops the A-B link.">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                <Setter Property="FontSize" Value="10"/>
-                                <Setter Property="Padding" Value="8,3"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsAOnlySelected}" Value="True">
-                                        <Setter Property="Foreground" Value="{StaticResource AccentABrush}"/>
-                                        <Setter Property="BorderBrush" Value="{StaticResource AccentABrush}"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                    </Button>
-                    <Button Content="B" Margin="0,0,4,0"
-                            Command="{Binding SelectDeckBCommand}"
-                            ToolTip="Make deck B the active deck (seek bar + lyrics clock). Drops the A-B link.">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                <Setter Property="FontSize" Value="10"/>
-                                <Setter Property="Padding" Value="8,3"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsBOnlySelected}" Value="True">
-                                        <Setter Property="Foreground" Value="{StaticResource AccentBBrush}"/>
-                                        <Setter Property="BorderBrush" Value="{StaticResource AccentBBrush}"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                    </Button>
+              <!-- ================= Channel strips =================
+                   The microphone's own surface, grown from the row above rather than opened as a
+                   second window: the row picks the device and owns its gain, monitor send and
+                   mute; the rack edits the strip that device runs through, pre-send. Strip
+                   buttons stay visible the way a Wave Link channel column does; the controls band
+                   belongs to the selected strip and collapses to a single row.
 
-                    <!-- A-B link: transport commands address both decks. Wider and
-                         bolder than the sync switches so the row reads as the link
-                         plus three things that depend on it. -->
-                    <ToggleButton Margin="4,0,0,0" MinWidth="52" Height="26"
-                                  FontSize="10" Padding="8,2"
-                                  IsChecked="{Binding IsABMode, Mode=TwoWay}"
-                                  ToolTip="A-B link: play, seek, stop and volume act on both decks at once.&#10;While it is on, the small letter names the deck the seek bar and lyrics follow.">
-                        <ToggleButton.Style>
-                            <Style TargetType="ToggleButton" BasedOn="{StaticResource SyncSwitch}">
-                                <Setter Property="FontSize" Value="10"/>
-                                <Setter Property="Padding" Value="8,2"/>
-                                <Setter Property="Margin" Value="4,0,0,0"/>
-                                <Setter Property="MinWidth" Value="52"/>
-                            </Style>
-                        </ToggleButton.Style>
-                        <!-- With the link on, A and B both go dim, so the deck the
-                             seek bar, position readout and lyric clock still follow
-                             is named here instead: one small letter, dim, only while
-                             the link is on. No extra control, no extra width. -->
-                        <ToggleButton.Content>
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="A-B" FontWeight="Bold"/>
-                                <TextBlock FontSize="8" Margin="3,1,0,0"
-                                           VerticalAlignment="Center"
-                                           Foreground="{StaticResource TextDimBrush}">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Text" Value="&#x203A;B"/>
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsABMode}" Value="True">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding IsDeckAActive}" Value="True">
-                                                    <Setter Property="Text" Value="&#x203A;A"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </StackPanel>
-                        </ToggleButton.Content>
-                    </ToggleButton>
+                   Every value is the engine's applied parameter, re-read at 2 Hz from
+                   MicMixer.SnapshotStrips. Every write posts one render-queue action - the path
+                   the HTTP API takes - so nothing here touches a filter from the UI thread.
+                   Numbers sit in fixed-width right-aligned columns so a change never reflows the
+                   row. Double-click a value or its fader to return it to neutral. -->
+          </StackPanel>
+          </Border>
 
-                    <!-- Three switches that only mean anything with the link on, so
-                         they are disabled otherwise instead of quietly doing nothing. -->
-                    <Border Margin="6,0,8,0" Padding="6,0" CornerRadius="3"
-                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="SYNC" FontSize="8" Margin="0,0,6,0"
-                                       Foreground="{StaticResource TextBrush}"
-                                       VerticalAlignment="Center"/>
-                            <ToggleButton Style="{StaticResource SyncSwitch}" Margin="0,0,4,0"
-                                          Content="DECK" IsEnabled="{Binding IsSyncAvailable}"
-                                          IsChecked="{Binding IsDeckSync, Mode=TwoWay}"
-                                          ToolTip="Master/slave playhead: the active deck drives the other"/>
-                            <ToggleButton Style="{StaticResource SyncSwitch}" Margin="0,0,4,0"
-                                          Content="VOL" IsEnabled="{Binding IsSyncAvailable}"
-                                          IsChecked="{Binding IsVolumeSync, Mode=TwoWay}"
-                                          ToolTip="One fader move, both decks (needs the A-B link)"/>
-                            <ToggleButton Style="{StaticResource SyncSwitch}"
-                                          Content="TEMPO" IsEnabled="{Binding IsSyncAvailable}"
-                                          IsChecked="{Binding IsTempoSync, Mode=TwoWay}"
-                                          ToolTip="One tempo move, both decks (needs the A-B link)"/>
-                        </StackPanel>
-                    </Border>
+          <!-- ================= Unified transport =================
+               Order in the deck block is now: deck cards, this transport,
+               crossfader/mic/master, waveforms. These act on the active deck (the
+               deck the lyrics clock follows). -->
+          <Border x:Name="TransportCard" Grid.Row="4" Style="{StaticResource Card}"
+                Margin="0,6,0,0" Padding="12,6" UseLayoutRounding="True">
+              <!-- Centred, not stretched: the row is content-sized until C2 is dragged.
+                   At the default height this is a no-op (the content box equals this
+                   Grid's 40 px of controls); extra height then splits evenly above and
+                   below instead of all landing under the controls. -->
+              <Grid VerticalAlignment="Center">
+                  <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
 
-                </StackPanel>
-            </Grid>
-        </Border>
+                  <!-- Transport buttons -->
+                  <StackPanel Grid.Column="0" Orientation="Horizontal">
+                      <!-- One press restarts, a second press inside 450 ms steps back
+                           a track. Two behaviours on one button, as on a CD deck. -->
+                      <Button Style="{StaticResource TransportButton}" Content="&#x23EE;"
+                              Margin="0,0,4,0" Click="OnPreviousPress"
+                              ToolTip="Restart this track. Press again for the previous track."/>
+                      <Button Style="{StaticResource TransportButton}" Content="&#x23EA;"
+                              ToolTip="Rewind 10s on the active deck" Command="{Binding RewindCommand}"/>
+                      <Button x:Name="PlayButton" Style="{StaticResource TransportButton}" Width="64"
+                              Margin="6,0" FontSize="20" Command="{Binding PlayPauseCommand}"/>
+                      <Button Style="{StaticResource TransportButton}" Content="&#x23F9;"
+                              ToolTip="Stop the active deck" Command="{Binding StopCommand}"/>
+                      <Button Style="{StaticResource TransportButton}" Content="&#x23E9;" Margin="6,0,0,0"
+                              ToolTip="Fast forward 10s on the active deck" Command="{Binding FastForwardCommand}"/>
+                  </StackPanel>
+
+                  <!-- Position readout -->
+                  <TextBlock Grid.Column="1" Text="{Binding PositionText}" FontFamily="Consolas"
+                             FontSize="16" VerticalAlignment="Center" Margin="18,0,10,0"/>
+
+                  <!-- Active deck seek bar -->
+                  <Slider x:Name="SeekBar" Grid.Column="2" VerticalAlignment="Center"
+                          Minimum="0" Maximum="{Binding DurationSeconds}"
+                          Value="{Binding PositionSeconds, Mode=TwoWay}"/>
+
+                  <TextBlock Grid.Column="3" Text="{Binding DurationText}" FontFamily="Consolas"
+                             FontSize="16" VerticalAlignment="Center" Margin="10,0,18,0"
+                             Foreground="{StaticResource TextDimBrush}"/>
+
+                  <!-- Pair cues, deck activation, link and sync switches -->
+                  <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                      <!-- Link and sync switches. Each carries a state glyph column
+                           of fixed width, so engaged and disengaged differ by text
+                           and weight as well as by tint, and nothing shifts sideways
+                           when one is pressed. -->
+                      <StackPanel.Resources>
+                          <Style x:Key="SyncSwitch" TargetType="ToggleButton">
+                              <Setter Property="Height" Value="26"/>
+                              <Setter Property="FontSize" Value="9"/>
+                              <Setter Property="FontWeight" Value="Bold"/>
+                              <Setter Property="Padding" Value="6,2"/>
+                              <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                              <Setter Property="Background" Value="{StaticResource PanelAltBrush}"/>
+                              <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
+                              <Setter Property="BorderThickness" Value="1"/>
+                              <Setter Property="Cursor" Value="Hand"/>
+                              <Setter Property="Template">
+                                  <Setter.Value>
+                                      <ControlTemplate TargetType="ToggleButton">
+                                          <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                                  BorderBrush="{TemplateBinding BorderBrush}"
+                                                  BorderThickness="{TemplateBinding BorderThickness}"
+                                                  CornerRadius="3">
+                                              <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                                          Margin="{TemplateBinding Padding}">
+                                                  <TextBlock x:Name="state" Text="" Width="12"
+                                                             FontFamily="Consolas" FontSize="10"
+                                                             VerticalAlignment="Center"/>
+                                                  <ContentPresenter VerticalAlignment="Center"/>
+                                              </StackPanel>
+                                          </Border>
+                                          <ControlTemplate.Triggers>
+                                              <Trigger Property="IsChecked" Value="True">
+                                                  <Setter TargetName="state" Property="Text" Value="&#x2713;"/>
+                                                  <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                  <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource TextDimBrush}"/>
+                                              </Trigger>
+                                              <Trigger Property="IsMouseOver" Value="True">
+                                                  <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource TextBrush}"/>
+                                              </Trigger>
+                                              <Trigger Property="IsEnabled" Value="False">
+                                                  <Setter Property="Opacity" Value="0.45"/>
+                                              </Trigger>
+                                          </ControlTemplate.Triggers>
+                                      </ControlTemplate>
+                                  </Setter.Value>
+                              </Setter>
+                          </Style>
+                      </StackPanel.Resources>
+
+                      <!-- ================= Pair cue bank =================
+                           The karaoke pair's own bank: one position, both decks, and it
+                           lives in this row because a row of pads costs zero vertical
+                           height here - the row is already 40 px tall for the transport
+                           buttons, so the pads are 34 px inside a 36 px cluster. A new row
+                           would have cost 40. It is a secondary bank and reads as one: the
+                           same CuePad, the same dashed frame, a 34 px box against the 40 px
+                           transport buttons, and it only exists while a pair is loaded,
+                           because with one deck loaded the pads would be half a bank and
+                           the deck's own bank already covers that.
+                           Bindings mirror the deck bank (Pads / Press / ToggleClearMode)
+                           so pressing, clear mode and the tooltips behave identically. -->
+
+                      <Button Content="A" FontSize="10" Padding="8,3" Margin="0,0,4,0"
+                              Command="{Binding SelectDeckACommand}"
+                              ToolTip="Make deck A the active deck (seek bar + lyrics clock). Drops the A-B link.">
+                          <Button.Style>
+                              <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                  <Setter Property="FontSize" Value="10"/>
+                                  <Setter Property="Padding" Value="8,3"/>
+                                  <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsAOnlySelected}" Value="True">
+                                          <Setter Property="Foreground" Value="{StaticResource AccentABrush}"/>
+                                          <Setter Property="BorderBrush" Value="{StaticResource AccentABrush}"/>
+                                      </DataTrigger>
+                                  </Style.Triggers>
+                              </Style>
+                          </Button.Style>
+                      </Button>
+                      <Button Content="B" Margin="0,0,4,0"
+                              Command="{Binding SelectDeckBCommand}"
+                              ToolTip="Make deck B the active deck (seek bar + lyrics clock). Drops the A-B link.">
+                          <Button.Style>
+                              <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                  <Setter Property="FontSize" Value="10"/>
+                                  <Setter Property="Padding" Value="8,3"/>
+                                  <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsBOnlySelected}" Value="True">
+                                          <Setter Property="Foreground" Value="{StaticResource AccentBBrush}"/>
+                                          <Setter Property="BorderBrush" Value="{StaticResource AccentBBrush}"/>
+                                      </DataTrigger>
+                                  </Style.Triggers>
+                              </Style>
+                          </Button.Style>
+                      </Button>
+
+                      <!-- A-B link: transport commands address both decks. Wider and
+                           bolder than the sync switches so the row reads as the link
+                           plus three things that depend on it. -->
+                      <ToggleButton Margin="4,0,0,0" MinWidth="52" Height="26"
+                                    FontSize="10" Padding="8,2"
+                                    IsChecked="{Binding IsABMode, Mode=TwoWay}"
+                                    ToolTip="A-B link: play, seek, stop and volume act on both decks at once.&#10;While it is on, the small letter names the deck the seek bar and lyrics follow.">
+                          <ToggleButton.Style>
+                              <Style TargetType="ToggleButton" BasedOn="{StaticResource SyncSwitch}">
+                                  <Setter Property="FontSize" Value="10"/>
+                                  <Setter Property="Padding" Value="8,2"/>
+                                  <Setter Property="Margin" Value="4,0,0,0"/>
+                                  <Setter Property="MinWidth" Value="52"/>
+                              </Style>
+                          </ToggleButton.Style>
+                          <!-- With the link on, A and B both go dim, so the deck the
+                               seek bar, position readout and lyric clock still follow
+                               is named here instead: one small letter, dim, only while
+                               the link is on. No extra control, no extra width. -->
+                          <ToggleButton.Content>
+                              <StackPanel Orientation="Horizontal">
+                                  <TextBlock Text="A-B" FontWeight="Bold"/>
+                                  <TextBlock FontSize="8" Margin="3,1,0,0"
+                                             VerticalAlignment="Center"
+                                             Foreground="{StaticResource TextDimBrush}">
+                                      <TextBlock.Style>
+                                          <Style TargetType="TextBlock">
+                                              <Setter Property="Text" Value="&#x203A;B"/>
+                                              <Setter Property="Visibility" Value="Collapsed"/>
+                                              <Style.Triggers>
+                                                  <DataTrigger Binding="{Binding IsABMode}" Value="True">
+                                                      <Setter Property="Visibility" Value="Visible"/>
+                                                  </DataTrigger>
+                                                  <DataTrigger Binding="{Binding IsDeckAActive}" Value="True">
+                                                      <Setter Property="Text" Value="&#x203A;A"/>
+                                                  </DataTrigger>
+                                              </Style.Triggers>
+                                          </Style>
+                                      </TextBlock.Style>
+                                  </TextBlock>
+                              </StackPanel>
+                          </ToggleButton.Content>
+                      </ToggleButton>
+
+                      <!-- Three switches that only mean anything with the link on, so
+                           they are disabled otherwise instead of quietly doing nothing. -->
+                      <Border Margin="6,0,8,0" Padding="6,0" CornerRadius="3"
+                              BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                              <TextBlock Text="SYNC" FontSize="8" Margin="0,0,6,0"
+                                         Foreground="{StaticResource TextBrush}"
+                                         VerticalAlignment="Center"/>
+                              <ToggleButton Style="{StaticResource SyncSwitch}" Margin="0,0,4,0"
+                                            Content="DECK" IsEnabled="{Binding IsSyncAvailable}"
+                                            IsChecked="{Binding IsDeckSync, Mode=TwoWay}"
+                                            ToolTip="Master/slave playhead: the active deck drives the other"/>
+                              <ToggleButton Style="{StaticResource SyncSwitch}" Margin="0,0,4,0"
+                                            Content="VOL" IsEnabled="{Binding IsSyncAvailable}"
+                                            IsChecked="{Binding IsVolumeSync, Mode=TwoWay}"
+                                            ToolTip="One fader move, both decks (needs the A-B link)"/>
+                              <ToggleButton Style="{StaticResource SyncSwitch}"
+                                            Content="TEMPO" IsEnabled="{Binding IsSyncAvailable}"
+                                            IsChecked="{Binding IsTempoSync, Mode=TwoWay}"
+                                            ToolTip="One tempo move, both decks (needs the A-B link)"/>
+                          </StackPanel>
+                      </Border>
+
+                  </StackPanel>
+              </Grid>
+          </Border>
         </Grid>
 
-        <!-- ================= Stacked waveforms =================
-             One shared strip: deck A's waveform on top, deck B's directly under it,
-             each full width with its own playhead and its karaoke sub-stem tucked
-             beneath it. The canvases are the same control the deck cards used to
-             hold - same Tag ("primary"/"karaoke"), same Loaded/SizeChanged handlers -
-             so MainWindow.xaml.cs draws them exactly as before; only their parent
-             and therefore their width changed. -->
-        <!-- C4: between the deck block and the waveform card. No margin: the
-             splitter stretches to the whole 16 px row, so all of it drags. -->
-        <shell:ShellSplitter x:Name="WaveformSeam" Grid.Row="1"/>
 
-        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="8,4" Margin="0,6,0,0">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="*"/>   <!-- deck A -->
-                    <RowDefinition Height="*"/>   <!-- deck B -->
-                </Grid.RowDefinitions>
+                <shell:ShellSplitter x:Name="ActivitySeam" Grid.Row="1"/>
 
-                <!-- ===== Deck A ===== -->
-                <Grid Grid.Row="0" DataContext="{Binding DeckA}">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
+                <!-- ================= Activity console =================
+                     The job queue, the downloads list and the log at the foot of the
+                     centre column, always on screen. It used to be the ACT pill on
+                     the rail, which put it and the mixer in competition for the one
+                     dock column; here it is a view instance of its own, built by the
+                     code-behind (the dock's ShellPanelId.Activity definition still
+                     exists for anything that asks for the panel by id).
+                     Its row is written in code (ApplyActivityBand): it takes the
+                     height the deck block does not need, so growing the window grows
+                     the console and never the cards. -->
+                <views:ActivityPanel Grid.Row="2" Margin="0,6,0,0"/>
 
-                    <Grid Grid.Row="0">
-                        <!-- Quiet bed so the peaks and the beat ticks read against
-                             the panel instead of floating on it. -->
-                        <Border CornerRadius="3" IsHitTestVisible="False">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#10151D" Offset="0"/>
-                                    <GradientStop Color="#0A0C10" Offset="1"/>
-                                </LinearGradientBrush>
-                            </Border.Background>
-                        </Border>
-                        <Canvas x:Name="WaveformA" MinHeight="30" ClipToBounds="True" Tag="primary"
-                                Cursor="Hand" Background="Transparent"
-                                Loaded="OnDeckWaveformLoaded"
-                                SizeChanged="OnDeckWaveformSizeChanged"
-                                MouseLeftButtonDown="OnDeckWaveformMouseDown"
-                                MouseMove="OnDeckWaveformMouseMove"
-                                MouseLeftButtonUp="OnDeckWaveformMouseUp"
-                                LostMouseCapture="OnDeckWaveformLostCapture"/>
-                        <TextBlock Text="A" Margin="7,2,0,0" FontSize="11" FontWeight="Black"
-                                   HorizontalAlignment="Left" VerticalAlignment="Top"
-                                   Foreground="{StaticResource AccentABrush}"
-                                   IsHitTestVisible="False"/>
-                        <TextBlock Text="{Binding Bpm, StringFormat={}{0:0}}"
-                                   Margin="0,3,7,0" FontSize="9" FontFamily="Consolas"
-                                   HorizontalAlignment="Right" VerticalAlignment="Top"
-                                   Foreground="{StaticResource TextDimBrush}"
-                                   IsHitTestVisible="False">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                    <Style.Triggers>
-                                        <!-- No tempo analysis, no number: the card's
-                                             BPM readout already says "BPM —". -->
-                                        <DataTrigger Binding="{Binding Bpm}" Value="0">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                    </Grid>
-
-                    <Canvas Grid.Row="1" x:Name="KaraokeWaveformA" Height="12" Margin="0,2,0,0"
-                            ClipToBounds="True" Tag="karaoke"
-                            Visibility="{Binding HasKaraoke, Converter={StaticResource BoolToVisibility}}"
-                            Loaded="OnDeckWaveformLoaded"
-                            SizeChanged="OnDeckWaveformSizeChanged"/>
-                </Grid>
-
-                <!-- ===== Deck B ===== -->
-                <Grid Grid.Row="1" DataContext="{Binding DeckB}" Margin="0,4,0,0">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-
-                    <Grid Grid.Row="0">
-                        <Border CornerRadius="3" IsHitTestVisible="False">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#10151D" Offset="0"/>
-                                    <GradientStop Color="#0A0C10" Offset="1"/>
-                                </LinearGradientBrush>
-                            </Border.Background>
-                        </Border>
-                        <Canvas x:Name="WaveformB" MinHeight="30" ClipToBounds="True" Tag="primary"
-                                Cursor="Hand" Background="Transparent"
-                                Loaded="OnDeckWaveformLoaded"
-                                SizeChanged="OnDeckWaveformSizeChanged"
-                                MouseLeftButtonDown="OnDeckWaveformMouseDown"
-                                MouseMove="OnDeckWaveformMouseMove"
-                                MouseLeftButtonUp="OnDeckWaveformMouseUp"
-                                LostMouseCapture="OnDeckWaveformLostCapture"/>
-                        <TextBlock Text="B" Margin="7,2,0,0" FontSize="11" FontWeight="Black"
-                                   HorizontalAlignment="Left" VerticalAlignment="Top"
-                                   Foreground="{StaticResource AccentBBrush}"
-                                   IsHitTestVisible="False"/>
-                        <TextBlock Text="{Binding Bpm, StringFormat={}{0:0}}"
-                                   Margin="0,3,7,0" FontSize="9" FontFamily="Consolas"
-                                   HorizontalAlignment="Right" VerticalAlignment="Top"
-                                   Foreground="{StaticResource TextDimBrush}"
-                                   IsHitTestVisible="False">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding Bpm}" Value="0">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                    </Grid>
-
-                    <Canvas Grid.Row="1" x:Name="KaraokeWaveformB" Height="12" Margin="0,2,0,0"
-                            ClipToBounds="True" Tag="karaoke"
-                            Visibility="{Binding HasKaraoke, Converter={StaticResource BoolToVisibility}}"
-                            Loaded="OnDeckWaveformLoaded"
-                            SizeChanged="OnDeckWaveformSizeChanged"/>
-                </Grid>
-            </Grid>
-        </Border>
             </Grid>
 
         </Grid>

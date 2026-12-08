@@ -572,6 +572,17 @@ public class AppSettings
     }
 
     /// <summary>
+    /// Forget a seam's pixel size entirely, rather than storing 0 for it. A seam that
+    /// has never been dragged, or whose remembered size turned out to be a bound,
+    /// must leave no key at all: an absent key is what lets the XAML floor and the
+    /// band's measured content stay the only authority on its size.
+    /// </summary>
+    public void RemoveSeam(string seam)
+    {
+        ShellSeams?.Remove(seam);
+    }
+
+    /// <summary>
     /// The entry for a panel, created on first use. Never null: callers write through
     /// it (width, window rectangle, always-on-top) rather than replacing it.
     /// </summary>
@@ -883,9 +894,27 @@ public class AppSettings
         // longer exists never leaves a setting behind (and a wider window cannot
         // resurrect it).
         settings.ShellSeams ??= new Dictionary<string, double>();
-        if (settings.ShellSeams.Remove("deck.transport")
-            | settings.ShellSeams.Remove("deck.crossfader"))
-            settings.Save();
+        bool seamsChanged = settings.ShellSeams.Remove("deck.transport")
+                            | settings.ShellSeams.Remove("deck.crossfader");
+
+        // A seam position only means something inside the band's own range, and this
+        // layer does not know those ranges (a row's floor comes from its content, its
+        // ceiling from the control that binds it), so the range checks live with the
+        // seam - see ShellSplitter.BindRow and SetFloor, which delete a value sitting
+        // on a bound or below a measured floor and rewrite the file there.
+        // What can be judged here is a value no range could contain: a size of zero
+        // or less, or a number that is not finite. Both are leftovers rather than
+        // choices.
+        foreach (string dead in settings.ShellSeams
+                     .Where(pair => !double.IsFinite(pair.Value) || pair.Value <= 0)
+                     .Select(pair => pair.Key)
+                     .ToList())
+        {
+            settings.ShellSeams.Remove(dead);
+            seamsChanged = true;
+        }
+
+        if (seamsChanged) settings.Save();
         return settings;
     }
 

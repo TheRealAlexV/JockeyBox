@@ -49,6 +49,14 @@ public partial class SettingsWindow : Window
     /// </summary>
     private readonly Func<IReadOnlyList<AsioDriverInfo>> _asioDrivers;
     private IReadOnlyList<AsioDriverInfo>? _asioDriversLoaded;
+    /// <summary>
+    /// Guards <see cref="_asioDriversLoaded"/> and makes the probe single-flight. Two threads
+    /// reach it: the deferred scan on the pool thread (<see cref="ScanAudioDevices"/>) and the
+    /// UI thread (<see cref="Drivers"/>, via Save and CollectMicDevices). ASIO is single-client,
+    /// so two overlapping probes would collide and each report "another application" — the
+    /// probe runs under this gate and its answer is computed once per dialog.
+    /// </summary>
+    private readonly object _asioProbeGate = new();
     /// <summary>The per-driver picker selection (mode + offset) not yet added as a source.</summary>
     private readonly Dictionary<string, AsioDraft> _asioDrafts = new(StringComparer.Ordinal);
     private bool _libraryToolsBusy;
@@ -292,7 +300,9 @@ public partial class SettingsWindow : Window
         {
             using var crumb = UiBreadcrumb.Enter("settings open: apply audio devices");
             ApplyOutputDevices(scan.Outputs, _settings);
-            _asioDriversLoaded = scan.Asio;
+            // The scan already ran the single-flight probe, so this is normally the same list;
+            // keep whichever computed answer arrived first.
+            lock (_asioProbeGate) _asioDriversLoaded ??= scan.Asio;
             LoadMicDevices(_settings, scan.Inputs);
             _audioScanPending = false;
         }
@@ -322,7 +332,7 @@ public partial class SettingsWindow : Window
         IReadOnlyList<AsioDriverInfo> asio;
         try
         {
-            asio = _asioDrivers() ?? Array.Empty<AsioDriverInfo>();
+            asio = AsioDriversOnce();
         }
         catch (Exception ex)
         {
@@ -338,7 +348,7 @@ public partial class SettingsWindow : Window
     {
         _audioScanPending = false;
         _audioScanFailed = true;
-        _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
+        lock (_asioProbeGate) _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
         ApplyOutputDevices(Array.Empty<AudioDeviceInfo>(), _settings, interactive: false);
         _micRows.Clear();
         _micRenderGeneration++;
@@ -734,22 +744,33 @@ public partial class SettingsWindow : Window
     /// count opens it, and ASIO is single-client, so the answer is kept rather than the
     /// interface re-opened on every render.
     /// </summary>
-    private IReadOnlyList<AsioDriverInfo> Drivers()
-    {
-        if (_asioDriversLoaded != null) return _asioDriversLoaded;
-        var probeWatch = Stopwatch.StartNew();
-        try
-        {
-            _asioDriversLoaded = _asioDrivers() ?? Array.Empty<AsioDriverInfo>();
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"settings open: ASIO probe threw after {probeWatch.ElapsedMilliseconds}ms: {ex.GetType().Name}: {ex.Message}");
-            _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
-        }
+    private IReadOnlyList<AsioDriverInfo> Drivers() => AsioDriversOnce();
 
-        Log.Info($"settings open: ASIO probe {probeWatch.ElapsedMilliseconds}ms, drivers {_asioDriversLoaded.Count}");
-        return _asioDriversLoaded;
+    /// <summary>
+    /// Runs the ASIO probe at most once per dialog, on whichever thread gets there first. The
+    /// deferred scan (pool thread) and the UI thread both call this; the gate makes the second
+    /// caller wait for the first answer instead of opening the same single-client drivers
+    /// again, which would make each probe report the other as "another application".
+    /// </summary>
+    private IReadOnlyList<AsioDriverInfo> AsioDriversOnce()
+    {
+        lock (_asioProbeGate)
+        {
+            if (_asioDriversLoaded != null) return _asioDriversLoaded;
+            var probeWatch = Stopwatch.StartNew();
+            try
+            {
+                _asioDriversLoaded = _asioDrivers() ?? Array.Empty<AsioDriverInfo>();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"settings open: ASIO probe threw after {probeWatch.ElapsedMilliseconds}ms: {ex.GetType().Name}: {ex.Message}");
+                _asioDriversLoaded = Array.Empty<AsioDriverInfo>();
+            }
+
+            Log.Info($"settings open: ASIO probe {probeWatch.ElapsedMilliseconds}ms, drivers {_asioDriversLoaded.Count}");
+            return _asioDriversLoaded;
+        }
     }
 
     private AsioDriverInfo? DriverByName(string name) =>
@@ -757,8 +778,12 @@ public partial class SettingsWindow : Window
 
     /// <summary>
     /// The ASIO block at the top of the mic panel: a caption, then for each installed
-    /// driver its live state and (when readable) the source composer. No drivers at all
-    /// is a real state and says so in words; it is never an empty box.
+    /// driver its live state and (when readable) the source composer. A driver the probe
+    /// could not open at all (<see cref="AsioDriverState.Failed"/>) is not listed: it cannot
+    /// be managed here and nothing the operator does in this window would change that. It is
+    /// still named once, dim, under the list, so it never disappears silently. No drivers at
+    /// all, or none that can be opened, is a real state and says so in words; it is never an
+    /// empty box.
     /// </summary>
     private void AddAsioSection()
     {
@@ -778,10 +803,45 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        foreach (var driver in drivers)
+        // InUse stays: that state is actionable (close the other application) and temporary.
+        // Only Failed is hidden, and only Failed is what the note below names.
+        var shown = drivers.Where(d => d.State != AsioDriverState.Failed).ToList();
+        var hidden = drivers.Where(d => d.State == AsioDriverState.Failed)
+                            .Select(d => d.Name)
+                            .ToList();
+
+        if (shown.Count == 0)
+        {
+            // Everything installed was unopenable: one line that says the state and names them.
+            MicListPanel.Children.Add(new TextBlock
+            {
+                Text = $"No usable ASIO driver — {string.Join(", ", hidden)} (cannot be opened; see log)",
+                Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 2),
+            });
+            MicListPanel.Children.Add(new Border { Height = 6 });
+            return;
+        }
+
+        foreach (var driver in shown)
         {
             MicListPanel.Children.Add(AsioDriverHeader(driver));
             if (driver.Ready) MicListPanel.Children.Add(BuildAsioComposer(driver));
+        }
+
+        if (hidden.Count > 0)
+        {
+            MicListPanel.Children.Add(new TextBlock
+            {
+                Text = $"{hidden.Count} driver{(hidden.Count == 1 ? "" : "s")} not shown — "
+                     + $"{string.Join(", ", hidden)} (cannot be opened; see log)",
+                Foreground = LookupBrush("TextDimBrush", Brushes.Gray),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 2),
+            });
         }
 
         MicListPanel.Children.Add(new Border { Height = 6 });
@@ -797,6 +857,12 @@ public partial class SettingsWindow : Window
                 : $"{driver.Channels} input{(driver.Channels == 1 ? "" : "s")}",
             AsioDriverState.InUse =>
                 "in use by another application — ASIO is single-client, so close it there to read its channels",
+            // The probe could not open the driver for a reason it can name (missing DLL,
+            // ASE_NotPresent, a 32-bit registration under a 64-bit host…). Show the driver's
+            // own words; never claim a cause the code cannot prove.
+            AsioDriverState.Failed => driver.Detail is { Length: > 0 } failed
+                ? $"could not be opened: {failed}"
+                : "could not be opened — see the log",
             _ => driver.Detail is { Length: > 0 } why ? why : "reports no usable inputs",
         };
 

@@ -29,7 +29,7 @@
                         ToolTip="Remove finished jobs from the list"/>
             </DockPanel>
 
-            <TabControl x:Name="ConsoleTabs">
+            <TabControl x:Name="ConsoleTabs" Style="{StaticResource ConsoleTabs}">
 
                 <!-- Jobs: every ActivityFeed row, one list -->
                 <TabItem Header="JOBS" Style="{StaticResource ConsoleTabItem}">

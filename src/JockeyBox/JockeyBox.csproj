@@ -20,6 +20,18 @@
   </PropertyGroup>
 
   <!--
+    JockeyBox uses no pen, touch or ink, but WPF still starts its pen/WISP worker
+    thread and dies on it (MS.Win32.Penimc CheckedUnlockWispObjectFromGit ->
+    UnlockWispManager on PenThreadWorker.ThreadProc), seconds after a secondary
+    window opens or closes. The host reads this switch from runtimeconfig.json
+    before Main, which is the only point early enough to stop the stylus stack
+    initialising at all.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.DisableStylusAndTouchSupport" Value="true" />
+  </ItemGroup>
+
+  <!--
     libVLC resolves its plugins relative to libvlc.dll on disk, so the native
     payload must stay loose next to the exe. Left alone, PublishSingleFile folds
     it into the bundle and extracts it to a directory libVLC never searches.

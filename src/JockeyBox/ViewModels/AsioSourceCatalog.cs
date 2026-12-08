@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using System.Threading;
 using JockeyBox.Audio.Endpoints;
+using JockeyBox.Tools;
 using NAudio.Wave;
 
 namespace JockeyBox.ViewModels;
@@ -12,12 +16,21 @@ public enum AsioDriverState
     Ready,
 
     /// <summary>
-    /// Could not be opened because ASIO is single-client and something holds it. A normal
-    /// state, not an error: the running app's own strips show up here too.
+    /// Could not be opened because ASIO is single-client and another client holds it. Reached
+    /// only for a genuine <c>DRVERR_DEVICE_ALREADY_OPEN</c> / "already open" from the driver
+    /// (<c>AsioDriverRegistry.IsDeviceAlreadyOpen</c>); every other failure is <see cref="Failed"/>.
     /// </summary>
     InUse,
 
-    /// <summary>Present in the registry but it reports nothing usable (0 inputs, or a failure).</summary>
+    /// <summary>
+    /// The probe could not open the driver for any other reason: a missing DLL,
+    /// <c>ASE_NotPresent</c>, <c>ASE_HWMalfunction</c>, a 32-bit-only registration under a
+    /// 64-bit host, a COM apartment mismatch, and so on. <see cref="AsioDriverInfo.Detail"/>
+    /// carries the driver's own message and the exception is logged at WARN.
+    /// </summary>
+    Failed,
+
+    /// <summary>Present in the registry but it reports nothing usable (0 inputs).</summary>
     Unavailable,
 }
 
@@ -58,8 +71,9 @@ public sealed record AsioDriverInfo(
 /// <para>Reading the count and names needs the driver's vtable, and ASIO allows one client, so
 /// the probe either opens the driver for the instant it takes to ask and disposes it, or joins
 /// this process's own ref-counted client when a strip already holds it. A driver another
-/// application holds fails to open: that is <see cref="AsioDriverState.InUse"/>, reported as a
-/// state to the operator, not thrown.</para>
+/// application holds is <see cref="AsioDriverState.InUse"/>; any other failure to open is
+/// <see cref="AsioDriverState.Failed"/> carrying the driver's own message. Both are reported
+/// as a state to the operator rather than thrown, and both are logged.</para>
 /// </summary>
 public static class AsioSourceCatalog
 {
@@ -68,6 +82,39 @@ public static class AsioSourceCatalog
     /// machine", which the picker must say in words; it never throws for that reason.
     /// </summary>
     public static IReadOnlyList<AsioDriverInfo> Probe()
+    {
+        // ASIO drivers are in-process COM objects and several only initialise from a
+        // single-threaded apartment. The device scan calls this from the thread pool (MTA) via
+        // Task.Run, and an apartment mismatch is one suspected cause of a Focusrite that OBS
+        // opens without trouble being reported as unavailable here. The probe therefore owns a
+        // dedicated STA thread and the answer is handed back through locals.
+        IReadOnlyList<AsioDriverInfo>? result = null;
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { result = ProbeDrivers(); }
+            catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
+        })
+        {
+            IsBackground = true,
+            Name = "jockeybox-asio-probe",
+        };
+        try
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        catch (PlatformNotSupportedException)
+        {
+            // Non-Windows test host: no ASIO driver is reachable from here anyway.
+        }
+
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+        return result ?? Array.Empty<AsioDriverInfo>();
+    }
+
+    private static IReadOnlyList<AsioDriverInfo> ProbeDrivers()
     {
         string[] names;
         try
@@ -132,10 +179,19 @@ public static class AsioSourceCatalog
 
             return new AsioDriverInfo(name, channels, ReadNames(probe, channels), AsioDriverState.Ready, null);
         }
+        catch (Exception ex) when (AsioDriverRegistry.IsDeviceAlreadyOpen(ex))
+        {
+            // A genuine single-client collision: another client holds the driver. Nothing else
+            // may be called InUse; every other failure lands in the Failed arm below.
+            LogProbeFailure(name, "InUse (another client holds the driver)", ex);
+            return new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.InUse, Shorten(ex));
+        }
         catch (Exception ex)
         {
-            // Single client: this is the ordinary "something else holds the interface" state.
-            return new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.InUse, Shorten(ex));
+            // Missing DLL, ASE_NotPresent, ASE_HWMalfunction, a 32-bit registration under a
+            // 64-bit host, an apartment mismatch: carry the driver's own words, never "in use".
+            LogProbeFailure(name, "Failed", ex);
+            return new AsioDriverInfo(name, 0, Array.Empty<string>(), AsioDriverState.Failed, Shorten(ex));
         }
         finally
         {
@@ -161,5 +217,29 @@ public static class AsioSourceCatalog
         string message = ex.Message?.Trim() ?? "";
         if (message.Length == 0) return "could not be opened";
         return message.Length <= 120 ? message : message[..120];
+    }
+
+    /// <summary>
+    /// One WARN line per driver the probe could not open: driver name, classification, and the
+    /// exception chain's type + message with the HRESULT of any COM failure. This is the only
+    /// evidence available for a driver that OBS opens but this probe cannot, so it is never
+    /// skipped and never reduced to a fixed sentence.
+    /// </summary>
+    private static void LogProbeFailure(string driver, string classification, Exception ex)
+    {
+        Log.Warn($"asio probe: '{driver}' {classification}: {DescribeFailure(ex)}");
+    }
+
+    private static string DescribeFailure(Exception ex)
+    {
+        var parts = new List<string>(4);
+        for (Exception? e = ex; e != null && parts.Count < 4; e = e.InnerException)
+        {
+            string part = $"{e.GetType().Name}: {e.Message?.Trim()}";
+            if (e is COMException com) part += $" (HRESULT 0x{com.HResult:X8})";
+            parts.Add(part);
+        }
+
+        return parts.Count == 0 ? "unknown failure" : string.Join(" <- ", parts);
     }
 }

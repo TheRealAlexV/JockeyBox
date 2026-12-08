@@ -118,7 +118,8 @@
                                  367 - enough for the columns plus the tree's own
                                  scrollbar gutter. At 190 the browser had 107 px, which
                                  is why Artist was cut mid-word at the pane edge. -->
-                            <ColumnDefinition x:Name="PlaylistColumn" Width="155"/>
+                            <ColumnDefinition x:Name="PlaylistColumn" Width="0.432*"
+                                              MinWidth="120" MaxWidth="155"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>

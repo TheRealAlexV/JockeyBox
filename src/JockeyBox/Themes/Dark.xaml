@@ -569,7 +569,7 @@
                         <StackPanel Orientation="Horizontal"
                                     VerticalAlignment="Center"
                                     HorizontalAlignment="Center">
-                            <TextBlock x:Name="slotText" Text="{Binding SlotText}"
+                            <TextBlock x:Name="slotText" Text="{Binding FaceLabel}"
                                        FontSize="9" FontWeight="Bold"
                                        VerticalAlignment="Center"
                                        HorizontalAlignment="Center"
@@ -605,6 +605,32 @@
                         <DataTrigger Binding="{Binding IsQuick}" Value="True">
                             <Setter Property="Margin" Value="8,0,5,0"/>
                         </DataTrigger>
+                        <!-- No ShowFullName override here: the deck card's quick pad
+                             carries "Quick cue" at this same 9 px, one line, because
+                             the deck bank gives that pad the 88 px action cell. A
+                             font-size override on the shared pad style was what made
+                             the name a 7 px smudge. -->
+                        <!-- The action look, on request: Tag "solid" draws the same
+                             1 px frame as a continuous, bright line on a filled
+                             ground instead of a dashed, dim one on the card. Opt-in
+                             through Tag, so the pair bank and the mix bus pads keep
+                             their own look; the deck bank's quick cue sets it, and
+                             CLEAR beside it wears the same frame through
+                             DeckCueAction. Declared after the occupancy trigger, which
+                             also solidifies a pad's frame, so the brighter stroke and
+                             the bright text are what an occupied quick cue shows. -->
+                        <Trigger Property="Tag" Value="solid">
+                            <Setter TargetName="frame" Property="Stroke"
+                                    Value="{StaticResource TextBrush}"/>
+                            <Setter TargetName="frame" Property="StrokeDashArray"
+                                    Value="{x:Null}"/>
+                            <Setter TargetName="frame" Property="Fill"
+                                    Value="{StaticResource PanelAltBrush}"/>
+                            <Setter TargetName="slotText" Property="Foreground"
+                                    Value="{StaticResource TextBrush}"/>
+                            <Setter TargetName="posText" Property="Foreground"
+                                    Value="{StaticResource TextBrush}"/>
+                        </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="frame" Property="Stroke"
                                     Value="{StaticResource TextBrush}"/>
