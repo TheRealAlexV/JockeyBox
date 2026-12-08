@@ -174,7 +174,18 @@ public class LyricsService
         }
 
         var (doc, caveat) = await ResolveDefaultChainAsync(effective, ct);
-        if (doc != null) return new LyricsLookup(doc, caveat);
+        if (doc != null)
+        {
+            // OpenSing's rank pass, at the point the chain's winner is resolved:
+            // the hit is still returned, but a non-Latin result is surfaced on the
+            // status line instead of being chosen silently. Other rejections are
+            // already covered by the chain's own fit check; GetCandidatesAsync is
+            // where several live candidates compete for the order.
+            var score = LyricsRank.Rank(CandidateFor(effective, doc), effective.Duration);
+            if (score.Rejection == LyricsRejection.NonLatin && score.Reason is { } reason)
+                caveat = caveat == null ? reason : $"{caveat}; {reason}";
+            return new LyricsLookup(doc, caveat);
+        }
 
         var miss = DescribeMiss(track, query, trace.Notes);
         // A refusal still carries the reason: the operator has to see which
@@ -305,8 +316,50 @@ public class LyricsService
             // Sidecar files are live/editable, so they are never cached.
             if (provider.Id != SidecarSourceId) WriteCache(effective, doc);
         }
-        return results;
+        return OrderByRank(effective, results);
     }
+
+    /// <summary>
+    /// The rank pass over a multi-provider fetch: the same ordering OpenSing uses,
+    /// applied only here where more than one candidate actually exists. It never
+    /// reorders the provider tiers (each candidate is already fetched) and writes
+    /// nothing; a rejected candidate keeps its place behind the accepted ones so
+    /// its reason is still available to the caller's trace.
+    /// </summary>
+    private static IReadOnlyList<LyricsDocument> OrderByRank(
+        TrackEntry track, List<LyricsDocument> docs)
+    {
+        if (docs.Count < 2) return docs;
+
+        var scored = docs
+            .Select((doc, index) => (
+                Doc: doc,
+                Index: index,
+                Score: LyricsRank.Rank(CandidateFor(track, doc), track.Duration)))
+            .ToList();
+
+        foreach (var item in scored.Where(s => s.Score.Rejected))
+            LyricsTrace.Note(item.Doc.SourceId, $"rank rejected: {item.Score.Reason}");
+
+        return scored
+            .OrderByDescending(s => s.Score, Comparer<LyricsRankScore>.Create(LyricsRank.Compare))
+            .ThenBy(s => s.Index)
+            .Select(s => s.Doc)
+            .ToList();
+    }
+
+    /// <summary>
+    /// The ranker's view of a document. Names and length come from the effective
+    /// track (the source being searched); lyric text is the only thing the
+    /// document carries itself.
+    /// </summary>
+    private static RankedLyricsCandidate CandidateFor(TrackEntry track, LyricsDocument doc) => new(
+        track.Title,
+        track.Artist,
+        track.Album,
+        track.Duration,
+        doc.Synced,
+        string.Join("\n", doc.Lines.Select(l => l.Text)));
 
     /// <summary>Default chain: sidecar, then cache, then live providers in priority order.</summary>
     private async Task<(LyricsDocument? Document, string? Caveat)> ResolveDefaultChainAsync(
