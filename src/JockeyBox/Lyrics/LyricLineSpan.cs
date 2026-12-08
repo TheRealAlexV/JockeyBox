@@ -18,6 +18,13 @@ public sealed record LyricLineTiming
 
     /// <summary>Where the operator put the line's end, in milliseconds.</summary>
     public int EndMs { get; init; }
+
+    /// <summary>
+    /// True when <see cref="LrcReconcile"/> moved this line's timing off what the
+    /// aligner produced (a shifted start or an end clamped to the next line).
+    /// Operator resizes leave it false.
+    /// </summary>
+    public bool Shifted { get; init; }
 }
 
 /// <summary>
