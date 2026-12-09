@@ -372,6 +372,12 @@ public static class KaraokeNaming
     /// The karaoke marker a stem already carries, or "" for a plain file. Both
     /// instrumental variants count: "Song.backing.mp3" is as much a render as
     /// "Song.karaoke.mp3", so it must not become a library row of its own.
+    ///
+    /// <para><b>Deliberately not <see cref="VocalsMarker"/>.</b> A vocals-only
+    /// render is a playable take of its own (reverse karaoke), so its stem is the
+    /// base name of its own family: "Sing2.vocals.mp3" probes siblings of
+    /// "Sing2.vocals", never of "Sing2". Adding it here would classify the take
+    /// as karaoke and collapse it into the parent's partner.</para>
     /// </summary>
     private static string MarkerIn(string stem)
     {
@@ -380,6 +386,41 @@ public static class KaraokeNaming
         if (stem.EndsWith(BackingMarker, StringComparison.OrdinalIgnoreCase)) return BackingMarker;
         if (stem.EndsWith(GatedMarker, StringComparison.OrdinalIgnoreCase)) return GatedMarker;
         return "";
+    }
+
+    /// <summary>
+    /// Any render marker a stem can carry - <c>.karaoke</c>, <c>.backing</c>,
+    /// <c>.vocals</c> or <c>.gated</c> - or "" for a plain file. This is the
+    /// scanner's "is a take, not a song" rule, so it is wider than
+    /// <see cref="MarkerIn"/> on purpose: a vocals take is still a file this app
+    /// wrote beside its source and must not become a library row of its own.
+    /// </summary>
+    private static string AnyVariantMarkerIn(string stem)
+    {
+        // Each marker needs at least one character of base name in front of it:
+        // a bare ".vocals.mp3" has no source song, so it stays an ordinary file.
+        static bool Carries(string name, string marker) =>
+            name.Length > marker.Length
+            && name.EndsWith(marker, StringComparison.OrdinalIgnoreCase);
+
+        if (Carries(stem, Marker)) return Marker;
+        if (Carries(stem, BackingMarker)) return BackingMarker;
+        if (Carries(stem, VocalsMarker)) return VocalsMarker;
+        if (Carries(stem, GatedMarker)) return GatedMarker;
+        return "";
+    }
+
+    /// <summary>
+    /// True when the file name carries any render marker - <c>.karaoke</c>,
+    /// <c>.backing</c>, <c>.vocals</c> or <c>.gated</c>. Those are takes of a
+    /// song, written by this app's own pipeline beside the source, not songs of
+    /// their own; the scanner uses this one rule to keep them out of the library
+    /// rows.
+    /// </summary>
+    public static bool IsVariantFile(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        return AnyVariantMarkerIn(StemOf(Path.GetFileName(fileName))).Length > 0;
     }
 }
 

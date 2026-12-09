@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using JockeyBox.Library;
@@ -8,17 +9,22 @@ using Xunit;
 namespace JockeyBox.Tests;
 
 /// <summary>
-/// The vocals-only render ("&lt;Song&gt;.vocals.mp3") is reverse karaoke: it is
-/// played on its own deck, so it must reach the list as an ordinary row and must
-/// never become the <see cref="TrackEntry.KaraokePath"/> of its source. Attaching
-/// it there would load the vocals on deck A of a karaoke pair, i.e. play the
-/// vocals as if they were the instrumental (Library/DerivedVocals).
+/// Every render this app writes beside a source - ".karaoke", ".backing",
+/// ".vocals", ".gated" - is a take of that song, never a song of its own. The
+/// scanner used to import ".vocals" (and only skip ".karaoke"), so a pipeline
+/// output showed up in the library as a second track next to its source.
+///
+/// <para>A vocals file must also never become the <see cref="TrackEntry.KaraokePath"/>
+/// of its source: a karaoke pair loaded with a vocals file on deck A would play
+/// the vocals as if they were the instrumental.</para>
 /// </summary>
 public sealed class VocalsLibraryTests : IDisposable
 {
     private const string SourceName = "Song.wav";
     private const string KaraokeName = "Song.karaoke.wav";
+    private const string BackingName = "Song.backing.wav";
     private const string VocalsName = "Song.vocals.wav";
+    private const string GatedName = "Song.gated.wav";
 
     private readonly string _root = Path.Combine(
         Path.GetTempPath(), "jb-vocals-" + Guid.NewGuid().ToString("n"));
@@ -32,10 +38,8 @@ public sealed class VocalsLibraryTests : IDisposable
         try { Directory.Delete(_root, true); } catch { /* temp folder */ }
     }
 
-    // ---- requirement 1: the sidecar stays the .karaoke file ---------------
-
     [Fact]
-    public void BothFilesPresent_KaraokeIsTheSidecar_AndVocalsNeverIs()
+    public void BothFilesPresent_KaraokeIsTheSidecar_AndVocalsIsNoRow()
     {
         string music = WriteTrack(SourceName, "Fernando", "ABBA", "Arrival");
         string karaoke = WriteTrack(KaraokeName, "Fernando", "ABBA", "Arrival");
@@ -47,79 +51,42 @@ public sealed class VocalsLibraryTests : IDisposable
         Assert.Equal(music, pair.MusicPath);
         Assert.Equal(karaoke, pair.KaraokePath);
 
-        // Nothing in the scan treats the vocals render as an instrumental.
+        // The vocals render is neither a row of its own nor the instrumental.
         Assert.DoesNotContain(rows, r => IsVocals(r.KaraokePath));
-        Assert.Equal(2, rows.Count);
+        Assert.Single(rows);
     }
 
-    // ---- requirement 2: its own row, titled and artist-tagged -------------
-
     [Fact]
-    public void VocalsFile_BecomesItsOwnOrdinaryRow_NextToItsSource()
+    public void SourcePlusEveryRender_YieldsExactlyOneTrack()
     {
         WriteTrack(SourceName, "Fernando", "ABBA", "Arrival");
         WriteTrack(KaraokeName, "Fernando", "ABBA", "Arrival");
-        string vocals = WriteTrack(VocalsName, "Fernando", "ABBA", "Arrival");
+        WriteTrack(BackingName, "Fernando", "ABBA", "Arrival");
+        WriteTrack(VocalsName, "Fernando", "ABBA", "Arrival");
+        WriteTrack(GatedName, "Fernando", "ABBA", "Arrival");
 
         var rows = Scan();
-        var row = Assert.Single(rows, r => r.MusicPath == vocals);
 
-        Assert.Equal("Song.vocals", row.RelativeKey);          // its own identity
-        Assert.Null(row.KaraokePath);                           // not a sidecar
-        Assert.Equal("Fernando (Vocals)", row.Title);           // source title + suffix
-        Assert.Equal("ABBA", row.Artist);                       // the source's artist
-        Assert.Equal("Arrival", row.Album);                     // inherited like any track
-
-        // Two rows: the pair (the music file plus its .karaoke sidecar) and the
-        // vocals file as a row of its own.
-        var keys = rows.Select(r => r.RelativePath).ToList();
-        Assert.Equal(2, keys.Count);
-        Assert.Contains("Song.vocals.wav", keys);
-        Assert.True(RelativeDistance(keys, "Song.wav", "Song.vocals.wav") <= 1,
-                    $"vocals row not adjacent to its source: {string.Join(", ", keys)}");
+        var row = Assert.Single(rows);
+        Assert.Equal("Song", row.RelativeKey);
+        Assert.EndsWith(SourceName, row.MusicPath);
     }
 
-    // ---- requirement 5: a rescan is idempotent ----------------------------
-
     [Fact]
-    public void Rescan_KeepsOneVocalsRow_AndNeverAttachesIt()
-    {
-        WriteTrack(SourceName, "Fernando", "ABBA", "Arrival");
-        string karaoke = WriteTrack(KaraokeName, "Fernando", "ABBA", "Arrival");
-        string vocals = WriteTrack(VocalsName, "Fernando", "ABBA", "Arrival");
-
-        var first = Scan();
-        var second = Scan();
-
-        Assert.Equal(first.Count, second.Count);
-        Assert.Equal(2, second.Count);
-        Assert.Single(second, r => r.MusicPath == vocals);
-        Assert.Equal("Fernando (Vocals)", Assert.Single(second, r => r.MusicPath == vocals).Title);
-        Assert.Equal(karaoke, Assert.Single(second, r => r.RelativeKey == "Song").KaraokePath);
-        Assert.DoesNotContain(second, r => IsVocals(r.KaraokePath));
-    }
-
-    // ---- requirement 3: no karaoke offer from a derived file --------------
-
-    [Fact]
-    public void VocalsRow_NeedsNoKaraoke_AndStaysOutOfTheNeededCount()
+    public void Rescan_DoesNotGrowAColumnPerRender()
     {
         WriteTrack(SourceName, "Fernando", "ABBA", "Arrival");
         WriteTrack(KaraokeName, "Fernando", "ABBA", "Arrival");
-        string vocals = WriteTrack(VocalsName, "Fernando", "ABBA", "Arrival");
+        WriteTrack(VocalsName, "Fernando", "ABBA", "Arrival");
 
-        var rows = Scan();
-        var row = Assert.Single(rows, r => r.MusicPath == vocals);
-
-        Assert.False(row.NeedsKaraoke);
-        Assert.Equal("", row.KaraokeStatus);
-        Assert.Equal(0, rows.Count(r => r.NeedsKaraoke));
+        Assert.Single(Scan());
+        Assert.Single(Scan());
     }
 
-    // ---- a legacy split library: the vocals root file is still a row ------
+    // ---- a legacy split library: a render in the karaoke root is no row ----
 
     [Fact]
-    public void SplitLayout_VocalsUnderTheKaraokeRoot_IsARow_NotASidecar()
+    public void SplitLayout_VocalsUnderTheKaraokeRoot_IsNoRow()
     {
         string musicRoot = Path.Combine(_root, "music");
         string karaokeRoot = Path.Combine(_root, "karaoke");
@@ -128,13 +95,12 @@ public sealed class VocalsLibraryTests : IDisposable
 
         WriteTrack(Path.Combine("music", SourceName), "Fernando", "ABBA", "Arrival");
         WriteTrack(Path.Combine("karaoke", KaraokeName), "Fernando", "ABBA", "Arrival");
-        string vocals = WriteTrack(Path.Combine("karaoke", VocalsName), "Fernando", "ABBA", "Arrival");
+        WriteTrack(Path.Combine("karaoke", VocalsName), "Fernando", "ABBA", "Arrival");
 
         var rows = Scan(musicRoot, karaokeRoot);
 
-        var row = Assert.Single(rows, r => r.MusicPath == vocals);
-        Assert.Null(row.KaraokePath);
-        Assert.Equal("Fernando (Vocals)", row.Title);
+        var row = Assert.Single(rows);
+        Assert.EndsWith(SourceName, row.MusicPath);
         Assert.DoesNotContain(rows, r => IsVocals(r.KaraokePath));
     }
 
@@ -171,11 +137,4 @@ public sealed class VocalsLibraryTests : IDisposable
 
     private static bool IsVocals(string? path) =>
         path != null && path.EndsWith(".vocals.wav", StringComparison.OrdinalIgnoreCase);
-
-    private static int RelativeDistance(List<string> keys, string a, string b)
-    {
-        int ia = keys.IndexOf(a);
-        int ib = keys.IndexOf(b);
-        return ia < 0 || ib < 0 ? int.MaxValue : Math.Abs(ia - ib);
-    }
 }

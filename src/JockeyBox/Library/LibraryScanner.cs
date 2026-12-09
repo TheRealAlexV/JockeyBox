@@ -65,7 +65,9 @@ public class LibraryScanner
         foreach (var file in musicFiles)
         {
             ct.ThrowIfCancellationRequested();
-            if (KaraokeNaming.IsKaraokeFile(file)) continue;
+            // Every render marker, not just ".karaoke": a ".vocals"/".backing"/
+            // ".gated" file is a take of a song this app wrote, never a track.
+            if (KaraokeNaming.IsVariantFile(file)) continue;
 
             var key = PairKey(musicRoot, file);
             tracks.TryAdd(key, new TrackEntry
@@ -77,7 +79,7 @@ public class LibraryScanner
         }
 
         // Pass 2a: merged-layout partners living in the music tree.
-        AttachKaraoke(musicRoot, musicFiles.Where(KaraokeNaming.IsKaraokeFile), tracks, ct);
+        AttachKaraoke(musicRoot, musicFiles.Where(KaraokeNaming.IsVariantFile), tracks, ct);
 
         // Pass 2b: the legacy split layout. Skipped when both settings name the
         // same folder (or the karaoke root is unset), so the merged library is
@@ -129,22 +131,6 @@ public class LibraryScanner
             progress?.Report((++done, list.Count));
         }
 
-        // A vocals-only render is an ordinary row (it plays on a deck like any
-        // other file), but it is the source's own audio, not a second song: one
-        // " (Vocals)" on the title makes it distinguishable, searchable and
-        // sorted beside its original, and it borrows the artist when the render
-        // carries none. Recomputed from the files on every scan - never from the
-        // previous title - so a rescan cannot stack suffixes or add a row.
-        foreach (var track in list)
-        {
-            if (!DerivedVocals.IsVocalsFile(track.MusicPath)) continue;
-
-            var source = tracks.GetValueOrDefault(DerivedVocals.SourceKey(track.RelativeKey));
-            track.Title = DerivedVocals.TitleWithSuffix(
-                FirstNonEmpty(source?.Title, track.Title, DerivedVocals.SourceName(track.MusicPath)));
-            track.Artist = FirstNonEmpty(source?.Artist, track.Artist);
-        }
-
         // Pruning is the caller's job, because it must happen to the database in
         // the same pass (see MainViewModel.PruneVanished): a scan alone must not
         // forget a file while another store still lists it.
@@ -154,46 +140,61 @@ public class LibraryScanner
     /// <summary>
     /// Attach <paramref name="files"/> as karaoke partners by base relative key:
     /// a matching music row gains its <see cref="TrackEntry.KaraokePath"/>, and a
-    /// file with no music row becomes a karaoke-only row (as before). The first
-    /// match wins; same-name/different-extension duplicates are rare and keeping
-    /// one preserves the old behaviour.
+    /// file with no music row becomes a karaoke-only row (as before).
+    ///
+    /// <para>The partner is chosen by marker precedence, never by arrival order:
+    /// directory enumeration is unsorted, so a song with both a <c>.karaoke</c>
+    /// and a <c>.gated</c> render would otherwise pick either one run to run.
+    /// <b>Precedence: <c>.karaoke</c>, then <c>.gated</c>, then <c>.backing</c></b>
+    /// - the dedicated instrumental is the real karaoke partner, a gated mix is
+    /// the next best full mix, and the backing-included render is last. Two files
+    /// with the same marker (different extensions) still resolve first-seen.</para>
     /// </summary>
     private static void AttachKaraoke(string root, IEnumerable<string> files,
                                       Dictionary<string, TrackEntry> tracks, CancellationToken ct)
     {
+        var chosen = new Dictionary<string, (string File, int Rank)>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
-            var key = PairKey(root, file);
-
-            // A vocals-only render is a track of its own, never the partner of
-            // its source: attaching it here would put the vocals on deck A of a
-            // karaoke pair as if they were the instrumental. It still becomes an
-            // ordinary row wherever the scan finds it - pass 2b walks the karaoke
-            // root unfiltered, so this shared path is where the rule has to hold.
+            ct.ThrowIfCancellationRequested();
+            // A vocals-only render is skipped like every other take: it is not a
+            // track and it must never become the source's KaraokePath (that would
+            // play the vocals on deck A of a karaoke pair). Only the instrumental
+            // markers attach a partner.
             if (DerivedVocals.IsVocalsFile(file))
-            {
-                tracks.TryAdd(key, new TrackEntry
-                {
-                    RelativeKey = key,
-                    RelativePath = Path.GetRelativePath(root, file),
-                    MusicPath = file,
-                });
                 continue;
-            }
+
+            var key = PairKey(root, file);
+            var rank = KaraokeRank(file);
+            if (!chosen.TryGetValue(key, out var held) || rank < held.Rank)
+                chosen[key] = (file, rank);
+        }
+
+        foreach (var (key, choice) in chosen)
+        {
             if (tracks.TryGetValue(key, out var entry))
-            {
-                entry.KaraokePath ??= file;
-            }
+                entry.KaraokePath ??= choice.File;
             else
-            {
                 tracks[key] = new TrackEntry
                 {
                     RelativeKey = key,
-                    RelativePath = Path.GetRelativePath(root, file),
-                    KaraokePath = file,
+                    RelativePath = Path.GetRelativePath(root, choice.File),
+                    KaraokePath = choice.File,
                 };
-            }
         }
+    }
+
+    /// <summary>
+    /// Rank of a render for <see cref="TrackEntry.KaraokePath"/>: lower wins.
+    /// <c>.karaoke</c> (0), then <c>.gated</c> (1), then <c>.backing</c> (2).
+    /// Callers pass a file already known to be a variant.
+    /// </summary>
+    private static int KaraokeRank(string file)
+    {
+        var stem = Path.GetFileNameWithoutExtension(file) ?? "";
+        if (stem.EndsWith(KaraokeNaming.Marker, StringComparison.OrdinalIgnoreCase)) return 0;
+        if (stem.EndsWith(KaraokeNaming.GatedMarker, StringComparison.OrdinalIgnoreCase)) return 1;
+        return 2; // KaraokeNaming.BackingMarker
     }
 
     private static string FirstNonEmpty(params string?[] values) =>
