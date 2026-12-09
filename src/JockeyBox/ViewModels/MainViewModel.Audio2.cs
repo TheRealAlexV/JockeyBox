@@ -141,7 +141,6 @@ public partial class MainViewModel
         }
 
         StartBeatAnalysis();
-        StartLocalApi();
         StartHotkeys();
         StartCueHotkeys();
     }

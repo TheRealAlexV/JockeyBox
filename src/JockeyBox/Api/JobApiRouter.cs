@@ -37,20 +37,43 @@ public sealed class JobApiRouter
     /// <summary>True for every path this router answers.</summary>
     public static bool Handles(string path) =>
         path.Equals("/jobs", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith("/jobs/", StringComparison.OrdinalIgnoreCase);
+        || path.StartsWith("/jobs/", StringComparison.OrdinalIgnoreCase)
+        || path.Equals("/health", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Route one request. <paramref name="authorization"/> is the raw
-    /// <c>Authorization</c> header; the listener has already validated it, and the
-    /// router re-checks so a direct call cannot bypass it.
+    /// Route one request. <paramref name="authorization"/> and
+    /// <paramref name="xJockeyBoxToken"/> are the raw header values; the listener
+    /// has already checked one of them, and the router re-checks both so a direct
+    /// call cannot bypass it. Either header is accepted, the same way on every
+    /// route.
     /// </summary>
-    public RouteOutcome Handle(string method, string path, string? body, string? authorization)
+    public RouteOutcome Handle(string method, string path, string? body, string? authorization,
+                               string? xJockeyBoxToken = null)
     {
-        if (!Authorized(authorization))
-            return new RouteOutcome(401, Error("unauthorized"));
-
         var segments = (path ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries);
         string verb = (method ?? "").ToUpperInvariant();
+
+        // GET /health — deliberately unauthenticated: counts only, no content, so
+        // a monitor (or the Stream Deck plugin) can tell a dead listener from a
+        // busy one without holding the token.
+        if (segments.Length == 1 && Is(segments[0], "health") && verb == "GET")
+        {
+            try
+            {
+                var (jobs, tracks, schema) = _jobs.Health();
+                return new RouteOutcome(200, JsonSerializer.Serialize(
+                    new { status = "ok", schema, jobs, tracks }, JsonOptions));
+            }
+            catch (Exception)
+            {
+                // The router never throws: a store that cannot count is a 500
+                // with no detail, not an exception out of this surface.
+                return new RouteOutcome(500, Error("health unavailable"));
+            }
+        }
+
+        if (!Authorized(authorization, xJockeyBoxToken))
+            return new RouteOutcome(401, Error("unauthorized"));
 
         try
         {
@@ -102,9 +125,16 @@ public sealed class JobApiRouter
         }
     }
 
-    private bool Authorized(string? authorization)
+    private bool Authorized(string? authorization, string? xJockeyBoxToken)
     {
         if (_token.Length == 0) return true;
+
+        // The Stream Deck plugin sends X-JockeyBox-Token; SDK-style clients send
+        // the bearer header. Both are checked the same way, on every route.
+        if (!string.IsNullOrWhiteSpace(xJockeyBoxToken)
+            && string.Equals(xJockeyBoxToken.Trim(), _token, StringComparison.Ordinal))
+            return true;
+
         if (string.IsNullOrWhiteSpace(authorization)) return false;
 
         const string prefix = "Bearer ";

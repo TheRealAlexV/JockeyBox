@@ -165,6 +165,14 @@ public sealed class SongJobService : IDisposable
 
     public IReadOnlyList<SongJob> ListActive() => _store.ListActive();
 
+    /// <summary>
+    /// Counts for the unauthenticated <c>GET /health</c> surface: active jobs,
+    /// library rows, and the schema the store was opened with. Counts only - no
+    /// track keys, paths or titles.
+    /// </summary>
+    public (int Jobs, int Tracks, int Schema) Health() =>
+        (_store.ListActive().Count, _tracks.Count(), JockeyBoxDatabase.SchemaVersion);
+
     public SongJob? Get(string id) => _store.Get(id);
 
     private async Task WorkerLoopAsync()

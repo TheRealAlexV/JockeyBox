@@ -399,12 +399,45 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _uiTimer.Tick += (_, _) => OnUiTick();
         _uiTimer.Start();
 
-        if (!string.IsNullOrEmpty(MusicDirectory))
-            _ = RescanAsync();
+        // The API is started by StartApiAfterFirstLibraryLoad, once the first scan
+        // has written library.json and that write has been mirrored into the
+        // database: a cold start (no library.json) would otherwise accept a job
+        // before any track exists, and the first POST would answer
+        // track_not_found until a restart.
+        _ = StartApiAfterFirstLibraryLoad();
+    }
+
+    /// <summary>
+    /// Deterministic boot order for the local API: first scan -> JSON mirror ->
+    /// listener. On a warm start the scan still runs (it is the one path that
+    /// notices files added while the app was closed), so a job queued right after
+    /// the port opens always finds its track in both the <c>tracks</c> table and
+    /// the published snapshot.
+    /// </summary>
+    private async Task StartApiAfterFirstLibraryLoad()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(MusicDirectory))
+            {
+                await RescanAsync();
+                Data.LibraryBoot.SyncFromDisk("first scan, before the api accepts jobs");
+            }
+        }
+        catch (Exception ex)
+        {
+            // A failed scan must not keep the API down: the routes still answer,
+            // and a job will report track_not_found (the honest outcome) rather
+            // than the app never opening its port.
+            Tools.Log.Warn($"local api: library not ready before start ({ex.Message})");
+        }
+        finally
+        {
+            StartLocalApi();
+        }
     }
 
     // ---- bindable state -------------------------------------------------
-
     public DeckViewModel DeckA { get; }
     public DeckViewModel DeckB { get; }
 

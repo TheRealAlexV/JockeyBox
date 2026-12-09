@@ -47,6 +47,53 @@ public sealed class JobApiRouterTests
     }
 
     [Fact]
+    public void Health_IsOpen_AndReportsCountsOnly()
+    {
+        var built = NewRouter();
+        try
+        {
+            var health = built.Router.Handle("GET", "/health", null, null);
+            Assert.Equal(200, health.Status);
+
+            using var doc = System.Text.Json.JsonDocument.Parse(health.Json);
+            Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal(9, doc.RootElement.GetProperty("schema").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("jobs").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("tracks").GetInt32());
+
+            // No content: no track keys, paths or titles ride along.
+            Assert.DoesNotContain("trackKey", health.Json);
+        }
+        finally { Dispose(built); }
+    }
+
+    [Fact]
+    public void EitherTokenHeader_IsAccepted_OnEveryRoute()
+    {
+        var built = NewRouter();
+        try
+        {
+            // The Stream Deck plugin's own header, and the bearer header every
+            // other client uses, must open the same door.
+            var pluginHeader = built.Router.Handle("POST", "/jobs", "{\"trackKey\":\"Song\"}", null, "secret");
+            Assert.Equal(201, pluginHeader.Status);
+
+            var bearer = built.Router.Handle("POST", "/jobs", "{\"trackKey\":\"Song\"}", "Bearer secret", null);
+            Assert.Equal(201, bearer.Status);
+            var id = ExtractId(bearer.Json);
+
+            Assert.Equal(200, built.Router.Handle("GET", "/jobs", null, null, "secret").Status);
+            Assert.Equal(200, built.Router.Handle("GET", $"/jobs/{id}", null, null, "secret").Status);
+            Assert.Equal(200, built.Router.Handle("POST", $"/jobs/{id}/cancel", null, "Bearer secret").Status);
+
+            // A wrong value on either header is still refused.
+            Assert.Equal(401, built.Router.Handle("GET", "/jobs", null, null, "nope").Status);
+            Assert.Equal(401, built.Router.Handle("GET", "/jobs", null, "Bearer nope", null).Status);
+        }
+        finally { Dispose(built); }
+    }
+
+    [Fact]
     public void PostQueuesAndGetReadsIt()
     {
         var built = NewRouter();

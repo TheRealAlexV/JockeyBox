@@ -164,7 +164,18 @@ public static class LibraryBoot
     {
         var db = LibraryDatabase.Current;
         if (db is null) return false;
+        return Sync(db, why);
+    }
 
+    /// <summary>
+    /// Mirror the JSON stores into <paramref name="db"/> and publish the
+    /// snapshot. Takes the database explicitly so a cold start can be exercised
+    /// without the process-wide singleton: after the first scan writes
+    /// <c>library.json</c>, this is what puts the scanned tracks into the
+    /// <c>tracks</c> table and the published snapshot before any job is queued.
+    /// </summary>
+    public static bool Sync(JockeyBoxDatabase db, string why)
+    {
         try
         {
             var report = new LegacyImporter(db).Run(force: true);

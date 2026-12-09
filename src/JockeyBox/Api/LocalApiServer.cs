@@ -302,7 +302,8 @@ public sealed class LocalApiServer : IDisposable
                 }
 
                 var outcome = _jobRouter.Handle(
-                    method, path, body, context.Request.Headers["Authorization"]);
+                    method, path, body, context.Request.Headers["Authorization"],
+                    context.Request.Headers["X-JockeyBox-Token"]);
                 context.Response.StatusCode = outcome.Status;
                 await WriteRawJsonAsync(context.Response, outcome.Json).ConfigureAwait(false);
                 return;
@@ -406,9 +407,26 @@ public sealed class LocalApiServer : IDisposable
             return Refuse(request, status, $"a request body must be sent as Content-Type: {JsonContentType}");
         }
 
+        // GET /health is open on purpose: it reports counts only, and a monitor
+        // needs to distinguish a dead listener from a busy one without a token.
+        if (string.Equals(request.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase)
+            && string.Equals((request.Url?.AbsolutePath ?? "").TrimEnd('/'), "/health",
+                             StringComparison.OrdinalIgnoreCase))
+            return null;
+
         if (string.IsNullOrEmpty(_token)) return null; // token optional for local-only use
 
         if (string.Equals(request.Headers["X-JockeyBox-Token"], _token, StringComparison.Ordinal)) return null;
+
+        // SDK-style clients send the bearer header instead of the plugin's own;
+        // the router accepts either, so the door must too or the header would be
+        // a 401 before the router is even reached.
+        string? authorization = request.Headers["Authorization"];
+        const string bearer = "Bearer ";
+        if (!string.IsNullOrEmpty(authorization)
+            && authorization.StartsWith(bearer, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(authorization[bearer.Length..].Trim(), _token, StringComparison.Ordinal))
+            return null;
 
         string? query = request.Url?.Query;
         if (!string.IsNullOrEmpty(query) && query.Contains($"token={_token}", StringComparison.Ordinal)) return null;
