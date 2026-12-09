@@ -1023,16 +1023,27 @@ public partial class SpotifyViewModel : ObservableObject
             _tracksOwnerId = null;
             StatusText = "Loading account\u2026";
 
-            // Breadcrumb: opening the Spotify tab runs this. If the account or
-            // playlist fetch wedges the UI thread, the watchdog names it.
+            // Breadcrumb: opening the Spotify tab runs this. If the fetch itself
+            // wedges, the watchdog names it.
             using var crumb = UiBreadcrumb.Enter("spotify tab: load account and playlists");
-            var user = await _api.GetCurrentUserAsync(CancellationToken.None).ConfigureAwait(true);
+
+            // The account and playlist fetch is a network round-trip, and Spotify
+            // answers 429 with up to 20 s of Retry-After. It runs on the thread
+            // pool, never on the UI thread: the UI watchdog kills a process whose
+            // dispatcher stalls, and a rate-limited wait is not a hang. Only the
+            // bindings below touch the UI thread, after the load lands.
+            var (user, infos, liked) = await OffUiThreadAsync(async () =>
+            {
+                var account = await _api.GetCurrentUserAsync(CancellationToken.None).ConfigureAwait(false);
+                var lists = await _api.GetPlaylistsAsync(CancellationToken.None).ConfigureAwait(false);
+                var likedSongs = await _api.GetLikedSongsInfoAsync(CancellationToken.None).ConfigureAwait(false);
+                return (account, lists, likedSongs);
+            }).ConfigureAwait(true);
+
             if (user != null)
                 AccountName = string.IsNullOrWhiteSpace(user.DisplayName) ? user.Id : user.DisplayName;
 
             StatusText = "Loading playlists\u2026";
-            var infos = await _api.GetPlaylistsAsync(CancellationToken.None).ConfigureAwait(true);
-            var liked = await _api.GetLikedSongsInfoAsync(CancellationToken.None).ConfigureAwait(true);
             if (liked.Count > 0 && liked[0].TrackCount > 0) infos.InsertRange(0, liked);
 
             var previousId = SelectedPlaylist?.Id;
@@ -1529,6 +1540,14 @@ public partial class SpotifyViewModel : ObservableObject
         PlaylistProgress = TotalCount == 0 ? 0 : InLibraryCount * 100.0 / TotalCount;
         OnPropertyChanged(nameof(CountsText));
     }
+
+    /// <summary>
+    /// Run a network load on the thread pool and await it from the caller's
+    /// context. Used for the Spotify account/playlist fetch: a slow or
+    /// rate-limited response must never hold the dispatcher, or the UI watchdog
+    /// takes the process down for what is only a network delay.
+    /// </summary>
+    internal static Task<T> OffUiThreadAsync<T>(Func<Task<T>> load) => Task.Run(load);
 
     private static void Dispatcher(Action action)
     {
