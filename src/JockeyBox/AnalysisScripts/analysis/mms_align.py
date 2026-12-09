@@ -42,7 +42,8 @@ from pathlib import Path
 
 SAMPLE_RATE = 16_000
 FRAME_MS = 20          # MMS_FA emits one frame every 20 ms
-STEP_FRAMES = 20 * 50  # 20 s windows
+WINDOW_SECONDS = 20    # one forward pass covers 20 s of audio
+STEP_SAMPLES = WINDOW_SECONDS * SAMPLE_RATE
 HOP = 320              # model input hop, in samples
 CONTEXT = 2 * SAMPLE_RATE  # 2 s of context on each side of a window
 
@@ -66,6 +67,12 @@ def progress(pct: float, stage: str) -> None:
     sys.stdout.flush()
 
 
+def note(message: str) -> None:
+    """Diagnostics go to stderr; the contract on stdout is progress lines only."""
+    sys.stderr.write(f"mms: {message}\n")
+    sys.stderr.flush()
+
+
 def sound_of(word: str) -> str:
     """The letters the aligner can hear: make.py ``words_of`` exactly."""
     text = unicodedata.normalize("NFKD", word.lower().replace("\u2019", "'"))
@@ -84,16 +91,75 @@ def write_error(out_path: str, reason: str, detail: str) -> None:
     progress(100, "error")
 
 
-def load_audio(path: str):
+def _resample(wave, rate: int):
+    """(channels, samples) at `rate` -> 16 kHz, preferring soxr when installed."""
     import torch
-    import torchaudio
 
-    wave, rate = torchaudio.load(path)  # ffmpeg/soundfile backend picks the format
+    if rate == SAMPLE_RATE:
+        return wave
+    try:
+        import soxr
+        import numpy as np
+
+        data = np.ascontiguousarray(wave.squeeze(0).numpy(), dtype=np.float32)
+        out = soxr.resample(data, rate, SAMPLE_RATE)
+        return torch.from_numpy(out).unsqueeze(0)
+    except Exception:
+        import torchaudio
+
+        return torchaudio.functional.resample(wave, rate, SAMPLE_RATE)
+
+
+def _mono(wave):
     if wave.dim() == 2 and wave.size(0) > 1:
         wave = wave.mean(dim=0, keepdim=True)
-    if rate != SAMPLE_RATE:
-        wave = torchaudio.functional.resample(wave, rate, SAMPLE_RATE)
-    return wave.squeeze(0)
+    return wave
+
+
+def load_audio(path: str):
+    """Decode once, to one mono 16 kHz tensor.
+
+    torchaudio 2.11 routes ``torchaudio.load`` through torchcodec, which this
+    venv does not ship, so the torchaudio path is only a fallback: soundfile
+    (wav/flac/ogg/mp3 via libsndfile) then PyAV cover the formats the app feeds.
+    """
+    import torch
+
+    errors = []
+
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        data, rate = sf.read(path, dtype="float32", always_2d=True)
+        wave = torch.from_numpy(np.ascontiguousarray(data.T))
+        return _resample(_mono(wave), int(rate)).squeeze(0)
+    except Exception as exc:
+        errors.append(f"soundfile: {type(exc).__name__}: {exc}")
+
+    try:
+        import torchaudio
+
+        wave, rate = torchaudio.load(path)
+        return _resample(_mono(wave), int(rate)).squeeze(0)
+    except Exception as exc:
+        errors.append(f"torchaudio: {type(exc).__name__}: {exc}")
+
+    try:
+        import av
+        import numpy as np
+
+        with av.open(path) as container:
+            stream = container.streams.audio[0]
+            rate = int(stream.rate)
+            frames = [frame.to_ndarray() for frame in container.decode(stream)]
+        data = np.ascontiguousarray(np.concatenate(frames, axis=1), dtype=np.float32)
+        wave = torch.from_numpy(data)
+        return _resample(_mono(wave), rate).squeeze(0)
+    except Exception as exc:
+        errors.append(f"av: {type(exc).__name__}: {exc}")
+
+    raise RuntimeError("no decoder could read the audio (" + "; ".join(errors) + ")")
 
 
 def load_model():
@@ -103,23 +169,45 @@ def load_model():
     torch.hub.set_dir(str(models_dir()))
     model = MMS_FA.get_model()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    note(
+        "torch %s (cuda build %s), cuda available=%s, device=%s"
+        % (torch.__version__, torch.version.cuda or "none", torch.cuda.is_available(), device)
+    )
     return MMS_FA, model.to(device).eval()
 
 
 def listen(wave, model):
-    """(frames, letters) scores for the whole track, 20 ms per frame."""
+    """(frames, letters) scores for the whole track, 20 ms per frame.
+
+    One forward per independent 20 s window with 2 s of overlap context on each
+    side, so a slow window costs only itself and progress stays monotonic. The
+    last (or only) window gets no right context: there is no following audio, so
+    it would only be zero padding. Each window's wall time is logged to stderr.
+    """
     import torch
+    from time import perf_counter
 
     device = next(model.parameters()).device
-    length = -(-wave.numel() // STEP_FRAMES) * STEP_FRAMES
-    padded = torch.nn.functional.pad(wave, (CONTEXT, length - wave.numel() + CONTEXT + 400))
+    length = wave.numel()
+    padded = torch.nn.functional.pad(wave, (CONTEXT, CONTEXT))
     pieces = []
-    total = max(1, length // STEP_FRAMES)
+    total = max(1, -(-length // STEP_SAMPLES))
+    note(f"align device={device} windows={total} window={WINDOW_SECONDS}s")
     with torch.inference_mode():
-        for n, at in enumerate(range(0, length, STEP_FRAMES)):
-            chunk = padded[at:at + STEP_FRAMES + 2 * CONTEXT + 400][None].to(device)
+        for n, at in enumerate(range(0, length, STEP_SAMPLES)):
+            own_end = min(at + STEP_SAMPLES, length)
+            # One hop of zero padding on the last window keeps the conv receptive
+            # field happy; real right context is only worth it when audio follows.
+            right = CONTEXT if own_end < length else HOP
+            chunk = padded[at:own_end + CONTEXT + right][None].to(device)
+            started = perf_counter()
             emissions, _ = model(chunk)
-            pieces.append(emissions[0, CONTEXT // HOP:(CONTEXT + STEP_FRAMES) // HOP].float().cpu())
+            end_frame = min((CONTEXT + own_end - at) // HOP, emissions.shape[1])
+            pieces.append(emissions[0, CONTEXT // HOP:end_frame].float().cpu())
+            note(
+                f"window {n + 1}/{total} {at / SAMPLE_RATE:.1f}-{own_end / SAMPLE_RATE:.1f}s "
+                f"{perf_counter() - started:.2f}s"
+            )
             progress(5 + 75 * (n + 1) / total, "align")
     return torch.cat(pieces)
 
@@ -165,26 +253,44 @@ _BUNDLE = None
 def align(audio_path: str, lines):
     global _BUNDLE
 
+    from time import perf_counter
+
+    t_align = perf_counter()
+    # torch's first import costs seconds on Windows; keep it out of the decode number.
+    import_started = perf_counter()
+    import torch  # noqa: F401
+    note(f"imports {perf_counter() - import_started:.2f}s")
+
     progress(2, "audio")
     if not os.path.isfile(audio_path):
         raise _Failure("no_audio", f"audio not found: {audio_path}")
+    started = perf_counter()
     try:
         wave = load_audio(audio_path)
     except Exception as exc:  # unreadable/corrupt audio
         raise _Failure("no_audio", f"{type(exc).__name__}: {exc}") from exc
     if wave.numel() == 0:
         raise _Failure("no_audio", "audio is empty")
+    decode_sec = perf_counter() - started
+    note(f"decode {wave.numel() / SAMPLE_RATE:.1f}s audio in {decode_sec:.2f}s")
 
     progress(5, "model")
+    started = perf_counter()
     try:
         _BUNDLE, model = load_model()
     except Exception as exc:  # absent checkpoint and offline fetch
         raise _Failure("no_model", f"{type(exc).__name__}: {exc}") from exc
+    note(f"model load {perf_counter() - started:.2f}s")
 
+    started = perf_counter()
     heard = listen(wave, model)
-    progress(82, "place")
-    found = place(heard, lines)
+    note(f"forward {heard.shape[0]} frames in {perf_counter() - started:.2f}s")
 
+    progress(82, "place")
+    started = perf_counter()
+    found = place(heard, lines)
+    note(f"merge {perf_counter() - started:.2f}s")
+    note(f"align total {perf_counter() - t_align:.2f}s")
     out_lines = []
     scores = []
     for i, words in enumerate(lines):
