@@ -215,6 +215,10 @@ public class SeparationService : IDisposable
         try
         {
             string output;
+            // The device the run actually used, reported by the engine from its
+            // provider query. A degraded run still produces valid stems, so the
+            // job completes and its detail says cpu instead of pretending cuda.
+            var device = "cpu";
             if (RenderOverride is { } render)
             {
                 output = await render((job.MusicPath, job.OutputPath, job.Mode), ct);
@@ -225,7 +229,7 @@ public class SeparationService : IDisposable
                 var request = new SeparationEngine.SeparationRequest(
                     job.MusicPath, job.OutputPath, job.Mode,
                     facts.SampleRate, facts.Channels, facts.BitrateKbps);
-                output = await _engine.SeparateAsync(request, progress, ct);
+                output = await _engine.SeparateAsync(request, progress, ct, d => device = d);
             }
 
             // The manifest is the authority for "this stem exists"; without this
@@ -256,10 +260,13 @@ public class SeparationService : IDisposable
                     $"{(job.Mode == KaraokeStemMode.VocalsOnly ? "Vocals" : "Karaoke")} created: "
                     + Path.GetFileName(output)
                     + (PendingCount > 0 ? $" \u00b7 {PendingCount} in queue" : ""));
-                ActivityFeed.Shared.Finish(job.Activity, DownloadState.Done, "done");
+                ActivityFeed.Shared.Finish(job.Activity, DownloadState.Done,
+                    device == "cuda" ? "done \u00b7 cuda" : "done \u00b7 cpu");
+                job.Detail = device == "cuda" ? "done \u00b7 cuda" : "done \u00b7 cpu";
             });
 
-            Log.Info($"Karaoke created: {Path.GetFileName(job.MusicPath)} -> {output} [{job.Mode}]");
+            Log.Info($"Karaoke created: {Path.GetFileName(job.MusicPath)} -> {output} " +
+                     $"[{job.Mode}] on {device}");
         }
         catch (OperationCanceledException) when (!_shutdown.IsCancellationRequested)
         {

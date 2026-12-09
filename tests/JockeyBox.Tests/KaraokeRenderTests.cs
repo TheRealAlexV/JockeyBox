@@ -104,42 +104,36 @@ public sealed class KaraokeRenderTests
     }
 
     [Fact]
-    public void The_ready_check_covers_the_seven_cuda_dlls()
+    public void The_readiness_answer_comes_from_onnxruntime_not_the_file_tree()
     {
-        var dlls = SeparationEngine.CudaDllPaths.Select(p => p.Replace('/', '\\')).ToList();
-
-        Assert.Equal(7, dlls.Count);
-        Assert.Contains(dlls, p => p.EndsWith(@"nvidia\cu13\bin\x86_64\cudart64_13.dll", StringComparison.Ordinal));
-        Assert.Contains(dlls, p => p.EndsWith(@"nvidia\cu13\bin\x86_64\cublas64_13.dll", StringComparison.Ordinal));
-        Assert.Contains(dlls, p => p.EndsWith(@"nvidia\cu13\bin\x86_64\cublasLt64_13.dll", StringComparison.Ordinal));
-        Assert.Contains(dlls, p => p.EndsWith(@"nvidia\cudnn\bin\cudnn64_9.dll", StringComparison.Ordinal));
-        Assert.Contains(dlls, p => p.EndsWith(@"nvidia\cudnn\bin\cudnn_ops64_9.dll", StringComparison.Ordinal));
-        Assert.Contains(dlls, p => p.EndsWith(@"nvidia\cudnn\bin\cudnn_cnn64_9.dll", StringComparison.Ordinal));
-        Assert.Contains(dlls, p => p.EndsWith(@"onnxruntime\capi\onnxruntime_providers_cuda.dll", StringComparison.Ordinal));
+        // Files alone are what let the November failure pass: seven CUDA DLLs
+        // present, provider unregistered, every pass on CPU.
+        Assert.Contains("get_available_providers", SeparationEngine.ProviderProbeScript);
+        Assert.Contains("onnxruntime", SeparationEngine.ProviderProbeScript);
     }
 
     [Fact]
-    public void Cuda_is_ready_only_when_every_dll_is_present()
+    public void Cuda_is_ready_only_when_the_provider_list_has_the_cuda_provider()
+    {
+        string[] gpu = { "CUDAExecutionProvider", "CPUExecutionProvider" };
+        string[] cpu = { "AzureExecutionProvider", "CPUExecutionProvider" };
+
+        Assert.True(SeparationEngine.CudaReady(@"C:\venv", _ => gpu));
+        Assert.False(SeparationEngine.CudaReady(@"C:\venv", _ => cpu));
+        Assert.False(SeparationEngine.CudaReady(@"C:\venv", _ => Array.Empty<string>()));
+    }
+
+    [Fact]
+    public void Cuda_dlls_on_disk_do_not_make_a_venv_ready()
     {
         var root = Path.Combine(Path.GetTempPath(), "jockeybox-cuda-" + Guid.NewGuid().ToString("N")[..8]);
-        var dlls = SeparationEngine.CudaDllPaths
-            .Select(rel => Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar)))
-            .ToList();
+        PlantFile(Path.Combine(root, "Lib", "site-packages", "onnxruntime", "capi",
+            "onnxruntime_providers_cuda.dll"));
 
         try
         {
-            Assert.False(SeparationEngine.CudaReady(root));
-
-            foreach (var dll in dlls) PlantFile(dll);
-            Assert.True(SeparationEngine.CudaReady(root));
-
-            // Any one missing disables the GPU path.
-            foreach (var dll in dlls)
-            {
-                File.Delete(dll);
-                Assert.False(SeparationEngine.CudaReady(root));
-                PlantFile(dll);
-            }
+            // The DLL is there; onnxruntime still reports no CUDA provider.
+            Assert.False(SeparationEngine.CudaReady(root, _ => new[] { "CPUExecutionProvider" }));
         }
         finally
         {
@@ -148,7 +142,63 @@ public sealed class KaraokeRenderTests
     }
 
     [Fact]
-    public void Environment_asks_for_cuda_only_when_the_libraries_are_there()
+    public void The_device_line_names_the_provider_the_probe_reported()
+    {
+        string[] gpu = { "CUDAExecutionProvider", "CPUExecutionProvider" };
+        string[] cpu = { "CPUExecutionProvider" };
+
+        var gpuDevice = SeparationEngine.CudaReady(@"C:\venv", _ => gpu) ? "cuda" : "cpu";
+        var cpuDevice = SeparationEngine.CudaReady(@"C:\venv", _ => cpu) ? "cuda" : "cpu";
+
+        Assert.Equal("audio-separator: cuda", SeparationEngine.DeviceLine(gpuDevice, null));
+        Assert.Equal("audio-separator: cpu", SeparationEngine.DeviceLine(cpuDevice, null));
+    }
+
+    [Fact]
+    public void The_duration_line_carries_the_model_the_device_and_one_decimal()
+    {
+        var instrumental = SeparationModels.For(KaraokeStemMode.Instrumental).Filename;
+        var backing = SeparationModels.For(KaraokeStemMode.InstrumentalKeepBacking).Filename;
+        var vocals = SeparationModels.For(KaraokeStemMode.VocalsOnly).Filename;
+
+        Assert.Equal(
+            $"audio-separator: {instrumental} on cuda \u2014 12.3s for 216.5s of audio (58 chunks)",
+            SeparationEngine.DurationLine(instrumental, "cuda", 12.34, 216.53, 58));
+
+        Assert.Contains($"audio-separator: {backing} on cpu",
+            SeparationEngine.DurationLine(backing, "cpu", 61.0, 201.0, 1));
+        Assert.Contains($"audio-separator: {vocals} on cuda",
+            SeparationEngine.DurationLine(vocals, "cuda", 9.96, 180.0, 41));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_degraded_provider_runs_one_separation_not_two()
+    {
+        var runs = 0;
+        var degraded = new SeparationEngine.SeparationRun(
+            0,
+            "mdx_separator: could not activate requested provider CUDAExecutionProvider, falling back",
+            true);
+
+        var (run, device, reason) = await SeparationEngine.RunPassAsync(
+            cudaReady: true,
+            (_, _) => { runs++; return System.Threading.Tasks.Task.FromResult(degraded); },
+            System.Threading.CancellationToken.None);
+
+        Assert.Equal(1, runs);
+        Assert.Same(degraded, run);
+        Assert.Equal("cpu", device);
+        Assert.NotNull(reason);
+        Assert.Contains("CUDAExecutionProvider", reason);
+
+        // The log line tells the truth: cpu, with onnxruntime's reason.
+        var line = SeparationEngine.DeviceLine(device, reason);
+        Assert.StartsWith("audio-separator: cpu (requested cuda", line);
+        Assert.Contains("could not activate requested provider", line);
+    }
+
+    [Fact]
+    public void Environment_asks_for_cuda_only_when_the_provider_is_registered()
     {
         var ready = SeparationEngine.BuildSeparationEnv(cudaReady: true);
         Assert.Equal("1", ready["JOCKEYBOX_UVR_CUDA"]);

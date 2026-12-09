@@ -40,34 +40,108 @@ public partial class SeparationEngine
     // ---- GPU readiness -------------------------------------------------------
 
     /// <summary>
-    /// The CUDA runtime DLLs inside the venv, relative to the venv root. The
-    /// venv installs a +cpu torch wheel, so the package's own device probe can
-    /// never select CUDA: these files are the only honest readiness signal.
-    /// Pure file existence, resolved from a venv root so it is testable against
-    /// a fake tree.
+    /// The GPU answer that cannot lie: the provider list this venv's
+    /// onnxruntime actually registers. Seven CUDA DLLs on disk prove nothing -
+    /// the November failure had every one of them present while the inference
+    /// ran on CPU, because faster-whisper's CPU <c>onnxruntime</c> wheel had
+    /// overwritten the GPU build's capi files. Files present, provider
+    /// unregistered must read as NOT ready.
     /// </summary>
-    internal static readonly string[] CudaDllPaths =
-    {
-        "Lib/site-packages/nvidia/cu13/bin/x86_64/cudart64_13.dll",
-        "Lib/site-packages/nvidia/cu13/bin/x86_64/cublas64_13.dll",
-        "Lib/site-packages/nvidia/cu13/bin/x86_64/cublasLt64_13.dll",
-        "Lib/site-packages/nvidia/cudnn/bin/cudnn64_9.dll",
-        "Lib/site-packages/nvidia/cudnn/bin/cudnn_ops64_9.dll",
-        "Lib/site-packages/nvidia/cudnn/bin/cudnn_cnn64_9.dll",
-        "Lib/site-packages/onnxruntime/capi/onnxruntime_providers_cuda.dll",
-    };
+    internal const string ProviderProbeScript =
+        "import onnxruntime,sys; sys.stdout.write(','.join(onnxruntime.get_available_providers()))";
 
-    /// <summary>True when every CUDA DLL the GPU path needs is present.</summary>
-    internal static bool CudaReady(string venvRoot)
+    /// <summary>
+    /// Generous because a cold first import pays Windows Defender on the GPU
+    /// DLLs; measured 0.12-0.14 s for the import itself.
+    /// </summary>
+    internal static readonly TimeSpan ProviderProbeTimeout = TimeSpan.FromSeconds(30);
+
+    private static readonly object ProviderCacheLock = new();
+    private static (string Root, IReadOnlyList<string> Providers)? _providerCache;
+
+    /// <summary>
+    /// Providers registered by the venv's onnxruntime, queried once per process
+    /// with one short-lived <c>python -c</c> (never per render). Any failure -
+    /// missing python, timeout, non-zero exit - caches an empty list so a broken
+    /// venv is not re-probed on every job; a reinstall calls
+    /// <see cref="InvalidateProviderCache"/>.
+    /// </summary>
+    internal static IReadOnlyList<string> Providers(string venvRoot)
     {
-        foreach (var relative in CudaDllPaths)
+        var root = Path.GetFullPath(venvRoot);
+        lock (ProviderCacheLock)
         {
-            var path = Path.Combine(venvRoot,
-                relative.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(path)) return false;
+            if (_providerCache is { } cached &&
+                string.Equals(cached.Root, root, StringComparison.OrdinalIgnoreCase))
+                return cached.Providers;
+
+            var providers = ProbeProviders(root);
+            _providerCache = (root, providers);
+            return providers;
         }
-        return true;
     }
+
+    internal static void InvalidateProviderCache()
+    {
+        lock (ProviderCacheLock) _providerCache = null;
+    }
+
+    private static IReadOnlyList<string> ProbeProviders(string venvRoot)
+    {
+        var python = Path.Combine(venvRoot, "Scripts", "python.exe");
+        if (!File.Exists(python)) return Array.Empty<string>();
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = python,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(ProviderProbeScript);
+        psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+        psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+
+        try
+        {
+            using var process = Process.Start(psi);
+            if (process is null) return Array.Empty<string>();
+
+            // Drain both pipes before waiting: a full stderr buffer would
+            // otherwise deadlock the child against this WaitForExit.
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit((int)ProviderProbeTimeout.TotalMilliseconds))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                Log.Warn("audio-separator: onnxruntime provider probe timed out; assuming cpu");
+                return Array.Empty<string>();
+            }
+            _ = stderr.GetAwaiter().GetResult();
+            return stdout.GetAwaiter().GetResult()
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"audio-separator: onnxruntime provider probe failed ({ex.Message}); assuming cpu");
+            return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// True only when the venv's onnxruntime registers
+    /// <c>CUDAExecutionProvider</c>. <paramref name="probe"/> is injectable so
+    /// tests never spawn python.
+    /// </summary>
+    internal static bool CudaReady(string venvRoot) => CudaReady(venvRoot, Providers);
+
+    internal static bool CudaReady(string venvRoot,
+                                   Func<string, IReadOnlyList<string>> probe) =>
+        probe(venvRoot).Any(p => p.Equals("CUDAExecutionProvider", StringComparison.Ordinal));
 
     /// <summary>
     /// The program handed to <c>python.exe -c</c>. It makes the CUDA DLLs
@@ -114,8 +188,8 @@ main()
     /// <summary>
     /// The child's environment: UTF-8 on both streams (progress and model names
     /// are read as text), plus the CUDA opt-in the bootstrap looks for. The flag
-    /// is set only when the DLLs are present, so a CPU-only machine never pays
-    /// for a provider load that cannot succeed.
+    /// is set only when onnxruntime registers the CUDA provider, so a CPU-only
+    /// venv never pays for a provider load that cannot succeed.
     /// </summary>
     internal static Dictionary<string, string> BuildSeparationEnv(bool cudaReady)
     {
@@ -165,11 +239,30 @@ main()
             log, ct, "pip upgrade failed");
 
         var package = useGpu ? "audio-separator[gpu]" : "audio-separator[cpu]";
-        log.Report($"Installing {package} and lyric alignment (stable-ts, faster-whisper) " +
-                   "- this downloads PyTorch, several hundred MB, please wait\u2026");
+
+        // Order matters, and it is a bug fix, not a style choice. faster-whisper
+        // pulls a CPU onnxruntime wheel; installing it after audio-separator[gpu]
+        // overwrites onnxruntime's capi files with the CPU build, which is the
+        // November failure: seven CUDA DLLs present, no CUDAExecutionProvider
+        // registered, every separation silently on CPU (and, before the retry was
+        // removed, twice). Alignment first, so the GPU package is the last writer.
+        log.Report("Installing lyric alignment (stable-ts, faster-whisper) - this downloads " +
+                   "PyTorch, several hundred MB, please wait\u2026");
         await RunLoggedAsync(VenvPython,
-            new[] { "-m", "pip", "install", "--upgrade", package, "stable-ts", "faster-whisper" },
-            log, ct, "audio-separator + lyric alignment install failed");
+            new[] { "-m", "pip", "install", "--upgrade", "stable-ts", "faster-whisper" },
+            log, ct, "lyric alignment install failed");
+
+        log.Report($"Installing {package}\u2026");
+        await RunLoggedAsync(VenvPython,
+            new[] { "-m", "pip", "install", "--upgrade", package },
+            log, ct, "audio-separator install failed");
+
+        // The probe is cached per process; a fresh install must not inherit the
+        // answer from the venv this call just replaced.
+        InvalidateProviderCache();
+        if (useGpu && !Providers(VenvDir).Contains("CUDAExecutionProvider"))
+            log.Report("Warning: this venv's onnxruntime registers no CUDAExecutionProvider; " +
+                       "separations will run on CPU.");
 
         log.Report("Verifying installation\u2026");
         await RunLoggedAsync(CliPath, new[] { "--version" }, log, ct, "engine verification failed");
@@ -424,7 +517,8 @@ main()
     /// </summary>
     public async Task<string> SeparateAsync(SeparationRequest request,
                                             IProgress<(int percent, string phase)> progress,
-                                            CancellationToken ct)
+                                            CancellationToken ct,
+                                            Action<string>? onDevice = null)
     {
         if (!IsInstalled)
             throw new InvalidOperationException("Vocal removal engine is not installed.");
@@ -440,27 +534,33 @@ main()
         try
         {
             var cudaReady = CudaReady(VenvDir);
-            var run = await RunSeparationAsync(request, tempDir, cudaReady, progress, ct);
+            var clock = Stopwatch.StartNew();
+            var (run, device, degradedReason) = await RunPassAsync(
+                cudaReady,
+                (useCuda, token) => RunSeparationAsync(request, tempDir, useCuda, progress, token),
+                ct);
+            clock.Stop();
 
-            if (run.ProviderDegraded)
-            {
-                // The requested provider degraded silently: the stem is valid,
-                // the run just spent its time on CPU. Clear it and run once
-                // more without the opt-in, then continue on that result.
-                Log.Warn($"audio-separator: {ProviderDegradedWarning}");
-                foreach (var partial in Directory.GetFiles(tempDir)) TryDelete(partial);
-                run = await RunSeparationAsync(request, tempDir, cudaReady: false, progress, ct);
-            }
-
-            Log.Info(cudaReady
-                ? run.ProviderDegraded
-                    ? "audio-separator: cpu (provider unavailable, retried on cpu)"
-                    : "audio-separator: cuda"
-                : "audio-separator: cpu (cuda libraries not present)");
+            // One warn per run, naming what onnxruntime said. The old code logged
+            // the retry as "cuda" - the lie that hid this defect.
+            if (degradedReason is null) Log.Info(DeviceLine(device, null));
+            else Log.Warn(DeviceLine(device, degradedReason));
+            onDevice?.Invoke(device);
 
             if (run.ExitCode != 0)
                 throw new InvalidOperationException(
                     $"audio-separator exited with code {run.ExitCode}:\n{run.Tail}");
+
+            // How long this pass actually cost. Logged after the exit code so a
+            // failed run cannot read as a completed separation; the device line
+            // above stays exactly as it was.
+            var model = SeparationModels.For(request.Mode).Filename;
+            var audioSeconds = run.AudioSeconds > 0 ? run.AudioSeconds : TryAudioSeconds(request.InputPath);
+            var chunkCount = run.Chunks > 0 ? run.Chunks : 1;
+            var durationLine = DurationLine(model, device, clock.Elapsed.TotalSeconds,
+                                            audioSeconds, chunkCount);
+            if (degradedReason is null) Log.Info(durationLine);
+            else Log.Warn(durationLine);
 
             var stem = PickStem(tempDir, request.Mode)
                 ?? throw new InvalidOperationException(
@@ -526,13 +626,62 @@ main()
 
     /// <summary>
     /// What mdx_separator prints, at info level, when the provider it was asked
-    /// for silently degrades to CPU. Detecting it is what makes the retry
-    /// possible without raising --log_level to debug (whose noise would drown
-    /// the percentage lines the progress bar reads).
+    /// for silently degrades to CPU. Detected from the child's own output (no
+    /// --log_level debug, whose noise would drown the percentage lines the
+    /// progress bar reads) and used to log the real device, not to re-run.
     /// </summary>
     internal const string ProviderDegradedWarning = "could not activate requested provider";
 
-    private sealed record SeparationRun(int ExitCode, string Tail, bool ProviderDegraded);
+    /// <summary>
+    /// The device line, built from the provider query and the run's own result -
+    /// never from the intent flag. A run that degraded names its real device
+    /// (cpu) and carries the line onnxruntime printed, so the log stops lying.
+    /// </summary>
+    internal static string DeviceLine(string device, string? degradedReason) =>
+        degradedReason is null
+            ? $"audio-separator: {device}"
+            : $"audio-separator: cpu (requested cuda; onnxruntime refused: {degradedReason})";
+
+    /// <summary>
+    /// One line per separation with the wall time it actually took, so a run does
+    /// not have to be bracketed by hand to answer "how long did that cost?". The
+    /// audio length is the separator's own measurement (it logs it at info);
+    /// <paramref name="chunks"/> is the tqdm denominator of the inference pass.
+    /// </summary>
+    internal static string DurationLine(string model, string device, double seconds,
+                                        double audioSeconds, int chunks) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"audio-separator: {model} on {device} \u2014 {seconds:F1}s for {audioSeconds:F1}s of audio ({chunks} chunks)");
+
+    internal sealed record SeparationRun(int ExitCode, string Tail, bool ProviderDegraded,
+                                         double AudioSeconds = 0, int Chunks = 0);
+
+    /// <summary>
+    /// Exactly one inference pass. A provider that degrades is not retried: the
+    /// stems it wrote are valid, only the wall time was CPU, so the second full
+    /// pass the old code paid for (delete the outputs, separate again) bought
+    /// nothing. The caller marks the job <c>cpu</c> and keeps the output.
+    /// </summary>
+    internal static async Task<(SeparationRun Run, string Device, string? DegradedReason)>
+        RunPassAsync(bool cudaReady,
+                     Func<bool, CancellationToken, Task<SeparationRun>> launch,
+                     CancellationToken ct)
+    {
+        var run = await launch(cudaReady, ct);
+        return run.ProviderDegraded
+            ? (run, "cpu", ProviderReason(run.Tail))
+            : (run, cudaReady ? "cuda" : "cpu", null);
+    }
+
+    /// <summary>The reason onnxruntime printed, or the marker itself when the tail is silent.</summary>
+    internal static string ProviderReason(string tail)
+    {
+        foreach (var line in tail.Split('\n',
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (line.Contains(ProviderDegradedWarning, StringComparison.OrdinalIgnoreCase))
+                return line;
+        return ProviderDegradedWarning;
+    }
 
     private static ProcessStartInfo BuildStartInfo(SeparationRequest request, string outputDir,
                                                    bool cudaReady)
@@ -565,6 +714,8 @@ main()
     {
         var stderrTail = new Queue<string>(8);
         var degraded = false;
+        double audioSeconds = 0;
+        int chunks = 0;
         using var process = new Process { StartInfo = BuildStartInfo(request, outputDir, cudaReady) };
 
         void HandleLine(string? line)
@@ -576,6 +727,21 @@ main()
                 stderrTail.Enqueue(line);
                 if (line.Contains(ProviderDegradedWarning, StringComparison.OrdinalIgnoreCase))
                     degraded = true;
+
+                // "Audio duration is 0.06 hours (216.53 seconds)." - the
+                // separator's own measurement of the input, at info level.
+                var dm = AudioDurationRegex().Match(line);
+                if (dm.Success && double.TryParse(dm.Groups[1].Value,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double measured))
+                    audioSeconds = measured;
+
+                // The inference tqdm line carries the pass's chunk total as its
+                // denominator ("  50%|#####  | 23/46 [.."). Keep the largest one
+                // so a model-download bar cannot overwrite the real total.
+                var cm = ChunkTotalRegex().Match(line);
+                if (cm.Success && int.TryParse(cm.Groups[2].Value, out int total) && total > chunks)
+                    chunks = total;
             }
 
             var phase = line.Contains("ownload", StringComparison.Ordinal)
@@ -605,13 +771,34 @@ main()
         ct.ThrowIfCancellationRequested();
 
         string tail;
-        lock (stderrTail) tail = string.Join('\n', stderrTail);
-        return new SeparationRun(process.ExitCode, tail, degraded);
+        double measuredSeconds;
+        int measuredChunks;
+        lock (stderrTail)
+        {
+            tail = string.Join('\n', stderrTail);
+            measuredSeconds = audioSeconds;
+            measuredChunks = chunks;
+        }
+        return new SeparationRun(process.ExitCode, tail, degraded, measuredSeconds, measuredChunks);
     }
 
     private static void TryDelete(string path)
     {
         try { File.Delete(path); } catch { }
+    }
+
+    /// <summary>Input length for the duration line, when the separator's info line was not seen.</summary>
+    private static double TryAudioSeconds(string path)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(path);
+            return file.Properties.Duration.TotalSeconds;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     /// <summary>Collapse a multi-line tool dump to one readable error line.</summary>
@@ -735,4 +922,10 @@ main()
 
     [GeneratedRegex(@"(\d{1,3})%")]
     private static partial Regex ProgressRegex();
+
+    [GeneratedRegex(@"Audio duration is [\d.]+ hours \(([\d.]+) seconds\)")]
+    private static partial Regex AudioDurationRegex();
+
+    [GeneratedRegex(@"^\s*\d{1,3}%\|.*\|\s*(\d+)/(\d+)\s*\[")]
+    private static partial Regex ChunkTotalRegex();
 }
