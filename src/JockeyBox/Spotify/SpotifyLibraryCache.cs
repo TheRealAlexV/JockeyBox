@@ -27,8 +27,22 @@ internal static class SpotifyLibraryCache
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    /// <summary><c>%APPDATA%\JockeyBox\spotify-cache.json</c>.</summary>
-    public static string FilePath => Path.Combine(AppPaths.Home, "spotify-cache.json");
+    /// <summary>
+    /// The path a production process owns: <c>%APPDATA%\JockeyBox\spotify-cache.json</c>,
+    /// or <c>$JOCKEYBOX_HOME/spotify-cache.json</c> when that override is set.
+    /// </summary>
+    public static string DefaultFilePath => Path.Combine(AppPaths.Home, "spotify-cache.json");
+
+    /// <summary>
+    /// Test seam: when null (the default) the cache uses <see cref="DefaultFilePath"/>.
+    /// A test points this at a temp file so a run never reads or writes the operator's
+    /// live cache, and so the path cannot change when another test flips
+    /// <c>JOCKEYBOX_HOME</c> mid-test.
+    /// </summary>
+    public static string? FilePathOverride { get; set; }
+
+    /// <summary>The file this process actually reads and writes.</summary>
+    public static string FilePath => FilePathOverride ?? DefaultFilePath;
 
     /// <summary>The snapshot for one listing, or null when there is none or it is unreadable.</summary>
     public static SpotifyLibrarySnapshot? TryLoad(string key)

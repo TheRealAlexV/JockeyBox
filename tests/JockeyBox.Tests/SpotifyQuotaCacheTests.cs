@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -18,14 +19,61 @@ namespace JockeyBox.Tests;
 /// must be logged truthfully once and then gated locally, and a boot/tab load
 /// must read the persisted snapshot instead of walking the whole library.
 /// </summary>
-public sealed class SpotifyQuotaCacheTests
+[Collection(nameof(JockeyBoxHomeCollection))]
+public sealed class SpotifyQuotaCacheTests : IDisposable
 {
     private static readonly DateTimeOffset Fresh = DateTimeOffset.UtcNow;
 
+    private readonly string _home;
+    private readonly string? _previousPath;
+
     public SpotifyQuotaCacheTests()
     {
+        _previousPath = SpotifyLibraryCache.FilePathOverride;
+        _home = Path.Combine(Path.GetTempPath(), "jb-tests", "spotify-quota", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(_home);
+        // Never derive the cache path from AppPaths.Home here: JOCKEYBOX_HOME can be
+        // flipped by another test between Save and TryLoad, and the live app owns the
+        // real file. A fixed temp path makes both impossible.
+        SpotifyLibraryCache.FilePathOverride = Path.Combine(_home, "spotify-cache.json");
         SpotifyQuota.Reset();
         SpotifyLibraryCache.Reset();
+    }
+
+    public void Dispose()
+    {
+        SpotifyLibraryCache.FilePathOverride = _previousPath;
+        try { Directory.Delete(_home, recursive: true); } catch { /* best effort */ }
+    }
+
+    /// <summary>
+    /// The isolation fix itself: every read and write lands in the fixture's temp
+    /// directory, and the path a production process would use is untouched.
+    /// </summary>
+    [Fact]
+    public void CacheFile_LivesInTheTestDirectory_NotTheAppsRealHome()
+    {
+        string injected = Path.Combine(_home, "spotify-cache.json");
+        Assert.Equal(injected, SpotifyLibraryCache.FilePath);
+        Assert.NotEqual(SpotifyLibraryCache.DefaultFilePath, SpotifyLibraryCache.FilePath);
+
+        bool realFileExistedBefore = File.Exists(SpotifyLibraryCache.DefaultFilePath);
+
+        SpotifyLibraryCache.Save(new SpotifyLibrarySnapshot
+        {
+            Key = "liked",
+            Complete = true,
+            UpdatedUtc = Fresh,
+            Tracks = { new SpotifyCachedTrack { Id = "t1", Title = "Temp Song" } },
+        });
+
+        Assert.True(File.Exists(injected));
+        Assert.Contains("Temp Song", File.ReadAllText(injected));
+        Assert.Equal(realFileExistedBefore, File.Exists(SpotifyLibraryCache.DefaultFilePath));
+
+        SpotifyLibraryCache.Reset();
+        Assert.False(File.Exists(injected));
+        Assert.Equal(realFileExistedBefore, File.Exists(SpotifyLibraryCache.DefaultFilePath));
     }
 
     private static AppSettings SignedInSettings() => new()
