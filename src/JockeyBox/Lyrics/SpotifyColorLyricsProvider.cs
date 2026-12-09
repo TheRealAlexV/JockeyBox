@@ -38,6 +38,8 @@ public class SpotifyColorLyricsProvider : ILyricsProvider
             return null;
         }
 
+        if (SpotifyRateLimit.Blocked(Id, Name)) return null;
+
         try
         {
             var token = await _oauth.GetAccessTokenAsync(ct);
@@ -79,6 +81,7 @@ public class SpotifyColorLyricsProvider : ILyricsProvider
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         using var response = await _http.SendAsync(request, ct);
+        if (SpotifyRateLimit.Check(Id, Name, response)) return null;
         if (!response.IsSuccessStatusCode) return null;
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
@@ -118,6 +121,7 @@ public class SpotifyColorLyricsProvider : ILyricsProvider
         request.Headers.TryAddWithoutValidation("Referer", "https://open.spotify.com/");
 
         using var response = await _http.SendAsync(request, ct);
+        if (SpotifyRateLimit.Check(Id, Name, response)) return null;
         if (!response.IsSuccessStatusCode) return null;
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));

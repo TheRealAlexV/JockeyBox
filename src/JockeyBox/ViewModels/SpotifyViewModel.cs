@@ -55,6 +55,9 @@ public partial class SpotifyViewModel : ObservableObject
     /// <summary>Session cache of fetched playlists, so switching tabs is instant.</summary>
     private readonly Dictionary<string, List<SourceTrack>> _trackCache = new(StringComparer.Ordinal);
 
+    /// <summary>Set by the explicit refresh command; the next track load ignores cache freshness.</summary>
+    private bool _forceLibraryRefresh;
+
     /// <summary>Cancels the previous playlist's track fetch when the selection changes.</summary>
     private CancellationTokenSource? _loadCts;
 
@@ -344,7 +347,15 @@ public partial class SpotifyViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task RefreshAsync() => await InitializeAsync(forceReload: true);
+    private async Task RefreshAsync()
+    {
+        // Explicit ask: refresh this listing now instead of waiting out the TTL.
+        // The walk runs off the UI thread, so the tab stays responsive.
+        _api.InvalidateLibraryCache();
+        _trackCache.Clear();
+        _forceLibraryRefresh = true;
+        await InitializeAsync(forceReload: true);
+    }
 
     [RelayCommand]
     private async Task DownloadAllAsync()
@@ -1009,6 +1020,14 @@ public partial class SpotifyViewModel : ObservableObject
     {
         if (!IsLoggedIn) return;
 
+        // While a long quota block is active, opening the tab must not probe
+        // Spotify again: no account call, no playlist walk, just the reason.
+        if (SpotifyQuota.TryGetBlocked(SpotifyQuota.WebApi, out var blockedUntil))
+        {
+            StatusText = SpotifyQuota.ResetText(blockedUntil);
+            return;
+        }
+
         IsBusy = true;
         try
         {
@@ -1131,6 +1150,14 @@ public partial class SpotifyViewModel : ObservableObject
         {
             // Superseded by a newer selection - the newer load owns the status text.
         }
+        catch (SpotifyApiException ex) when (ex.StatusCode == 429)
+        {
+            // A quota wall is not retried on tab open; say when it clears instead.
+            StatusText = SpotifyQuota.TryGetBlocked(SpotifyQuota.WebApi, out var until)
+                ? SpotifyQuota.ResetText(until)
+                : $"Could not load {info.Name}: {ex.Message}";
+            Log.Debug($"Spotify library load skipped for {info.Name}: {ex.Message}");
+        }
         catch (Exception ex)
         {
             Log.Error($"Loading Spotify playlist {info.Name} failed", ex);
@@ -1150,12 +1177,19 @@ public partial class SpotifyViewModel : ObservableObject
     private async Task<List<SourceTrack>> FetchTracksAsync(string playlistId, string playlistName,
                                                            bool isLiked, CancellationToken ct)
     {
-        if (_trackCache.TryGetValue(playlistId, out var cached))
+        var force = _forceLibraryRefresh;
+        _forceLibraryRefresh = false;
+
+        if (!force && _trackCache.TryGetValue(playlistId, out var cached))
             return Reconcile(cached);
 
         var list = isLiked
-            ? await _api.GetLikedSongsAsync(ct).ConfigureAwait(true)
-            : await _api.GetPlaylistTracksAsync(playlistId, ct).ConfigureAwait(true);
+            ? force
+                ? await _api.RefreshLikedSongsAsync(ct).ConfigureAwait(true)
+                : await _api.GetLikedSongsAsync(ct).ConfigureAwait(true)
+            : force
+                ? await _api.RefreshPlaylistTracksAsync(playlistId, ct).ConfigureAwait(true)
+                : await _api.GetPlaylistTracksAsync(playlistId, ct).ConfigureAwait(true);
 
         foreach (var track in list) track.PlaylistName = playlistName;
         _trackCache[playlistId] = list;

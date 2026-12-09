@@ -52,6 +52,8 @@ public class SpotifyLyricsApiProvider : ILyricsProvider
             return null;
         }
 
+        if (SpotifyRateLimit.Blocked(Id, Name)) return null;
+
         try
         {
             var trackId = await SearchTrackIdAsync(track, ct);
@@ -130,6 +132,7 @@ public class SpotifyLyricsApiProvider : ILyricsProvider
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         using var response = await _http.SendAsync(request, ct);
+        if (SpotifyRateLimit.Check(Id, Name, response)) return null;
         if (!response.IsSuccessStatusCode) return null;
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
@@ -173,6 +176,7 @@ public class SpotifyLyricsApiProvider : ILyricsProvider
         var baseUrl = _settings.LyricsApiBaseUrl!.TrimEnd('/');
         using var response = await _http.GetAsync(
             $"{baseUrl}/?trackid={Uri.EscapeDataString(trackId)}&format=lrc", ct);
+        if (SpotifyRateLimit.Check(Id, Name, response)) return null;
         if (!response.IsSuccessStatusCode) return null;
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));

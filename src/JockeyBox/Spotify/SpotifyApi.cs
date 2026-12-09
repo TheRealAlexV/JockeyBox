@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -57,7 +58,9 @@ public sealed class SpotifyApi
     private const int MaxPages = 500;
 
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>Cache key for the synthetic Liked Songs listing.</summary>
+    private const string LikedKey = "liked";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -68,11 +71,14 @@ public sealed class SpotifyApi
     private readonly SpotifyOAuthService _oauth;
     private readonly HttpClient _http;
 
-    public SpotifyApi(AppSettings settings, SpotifyOAuthService oauth)
+    /// <summary>Listings whose background refresh is already running, one task per key.</summary>
+    private readonly ConcurrentDictionary<string, byte> _refreshing = new(StringComparer.Ordinal);
+
+    public SpotifyApi(AppSettings settings, SpotifyOAuthService oauth, HttpClient? http = null)
     {
         _settings = settings;
         _oauth = oauth;
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
     }
 
     // ---- account --------------------------------------------------------------
@@ -181,37 +187,172 @@ public sealed class SpotifyApi
     // ---- tracks ---------------------------------------------------------------
 
     /// <summary>
-    /// Every playable track in a playlist. Tries the current `/items` endpoint
-    /// first and silently falls back to the older `/tracks` one on 404, because
-    /// which of the two exists depends on the API rollout the account is on.
+    /// Every playable track in a playlist, from the on-disk snapshot when it is
+    /// fresh. A stale snapshot is returned immediately and refreshed on a pool
+    /// thread, so opening the tab never blocks on a full walk.
     /// </summary>
-    public async Task<List<SourceTrack>> GetPlaylistTracksAsync(string playlistId, CancellationToken ct)
-    {
-        var id = Uri.EscapeDataString(playlistId);
+    public Task<List<SourceTrack>> GetPlaylistTracksAsync(string playlistId, CancellationToken ct) =>
+        GetLibraryAsync(playlistId, playlistName: null, isLiked: false, forceRefresh: false, ct);
 
-        var url = $"{BaseUrl}/playlists/{id}/items?limit=100";
-        var page = await TryGetJsonAsync(url, ct);
-        if (page == null)
+    /// <summary>
+    /// The user's Liked Songs, from the on-disk snapshot when it is fresh. A
+    /// fresh snapshot costs zero Spotify requests; a stale one is shown at once
+    /// and refreshed in the background.
+    /// </summary>
+    public Task<List<SourceTrack>> GetLikedSongsAsync(CancellationToken ct) =>
+        GetLibraryAsync(LikedKey, "Liked Songs", isLiked: true, forceRefresh: false, ct);
+
+    /// <summary>
+    /// Walk (or resume) the Liked Songs listing now, ignoring snapshot freshness.
+    /// Used by the explicit refresh path and by tests.
+    /// </summary>
+    public Task<List<SourceTrack>> RefreshLikedSongsAsync(CancellationToken ct) =>
+        GetLibraryAsync(LikedKey, "Liked Songs", isLiked: true, forceRefresh: true, ct);
+
+    /// <summary>Walk (or resume) one playlist now, ignoring snapshot freshness.</summary>
+    public Task<List<SourceTrack>> RefreshPlaylistTracksAsync(string playlistId, CancellationToken ct) =>
+        GetLibraryAsync(playlistId, playlistName: null, isLiked: false, forceRefresh: true, ct);
+
+    /// <summary>
+    /// Mark every cached listing stale so the next read refreshes it. Called when
+    /// the operator explicitly asks for a refresh; the walk still runs in the
+    /// background, and a quota block still suppresses it.
+    /// </summary>
+    public void InvalidateLibraryCache() => SpotifyLibraryCache.Invalidate();
+
+    /// <summary>
+    /// Cache-first read shared by Liked Songs and playlists. Order matters:
+    /// a quota block is answered from the snapshot without any HTTP, then a
+    /// fresh snapshot is returned as-is, then a stale snapshot is returned while
+    /// a background refresh starts.
+    /// </summary>
+    private async Task<List<SourceTrack>> GetLibraryAsync(
+        string key, string? playlistName, bool isLiked, bool forceRefresh, CancellationToken ct)
+    {
+        var ttl = TimeSpan.FromHours(Math.Clamp(_settings.SpotifyLibraryRefreshHours, 1, 24 * 30));
+
+        if (SpotifyQuota.TryGetBlocked(SpotifyQuota.WebApi, out var blockedUntil))
         {
-            Log.Debug($"Spotify playlists/{playlistId}/items returned 404; falling back to /tracks.");
-            url = $"{BaseUrl}/playlists/{id}/tracks?limit=100";
-            page = await GetJsonAsync(url, ct);
+            var blocked = SpotifyLibraryCache.TryLoad(key);
+            if (blocked is { Tracks.Count: > 0 })
+                return blocked.ToTracks(playlistName);
+
+            throw new SpotifyApiException(SpotifyQuota.ResetText(blockedUntil) + ".", 429, null);
         }
 
-        var result = new List<SourceTrack>();
-        var pages = 0;
-        var withAddedAt = 0;
+        var snapshot = SpotifyLibraryCache.TryLoad(key);
 
+        if (!forceRefresh && snapshot is { Complete: true }
+            && DateTimeOffset.UtcNow - snapshot.UpdatedUtc < ttl)
+        {
+            Log.Debug($"Spotify library {key}: {snapshot.Tracks.Count} cached tracks, fresh; no request.");
+            return snapshot.ToTracks(playlistName);
+        }
+
+        if (!forceRefresh && snapshot is { Tracks.Count: > 0 })
+        {
+            // Stale or interrupted: show the last known rows now and refresh on a
+            // pool thread. Never make a tab open wait for a 105-page walk.
+            QueueRefresh(key, playlistName, isLiked, ttl);
+            return snapshot.ToTracks(playlistName);
+        }
+
+        return await RefreshLibraryAsync(key, playlistName, isLiked, ttl, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Start one background refresh per listing; repeated reads join the running one.</summary>
+    private void QueueRefresh(string key, string? playlistName, bool isLiked, TimeSpan ttl)
+    {
+        if (!_refreshing.TryAdd(key, 0)) return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RefreshLibraryAsync(key, playlistName, isLiked, ttl, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Spotify background refresh for {key} failed: {ex.Message}");
+            }
+            finally
+            {
+                _refreshing.TryRemove(key, out _);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Walk one listing page by page, persisting after every page. A snapshot
+    /// that is complete is rebuilt from page 1; an interrupted one resumes at
+    /// its saved next URL while it is still within the TTL, so a crash or a
+    /// quota stop does not re-spend 105 requests.
+    /// </summary>
+    private async Task<List<SourceTrack>> RefreshLibraryAsync(
+        string key, string? playlistName, bool isLiked, TimeSpan ttl, CancellationToken ct)
+    {
+        var loaded = SpotifyLibraryCache.TryLoad(key);
+
+        var resuming = loaded is { Complete: false, Tracks.Count: > 0 }
+            && !string.IsNullOrEmpty(loaded.NextUrl)
+            && DateTimeOffset.UtcNow - loaded.UpdatedUtc <= ttl;
+
+        var snapshot = resuming ? loaded! : new SpotifyLibrarySnapshot { Key = key };
+
+        var seen = new HashSet<string>(snapshot.Tracks.Select(t => t.Id), StringComparer.Ordinal);
+        var pages = snapshot.PagesCompleted;
+        string? url = snapshot.NextUrl;
+        var fromStoredCursor = !string.IsNullOrEmpty(url);
+
+        if (string.IsNullOrEmpty(url))
+        {
+            url = isLiked
+                ? $"{BaseUrl}/me/tracks?limit=50"
+                : $"{BaseUrl}/playlists/{Uri.EscapeDataString(key)}/items?limit=100";
+        }
+
+        Log.Debug(resuming
+            ? $"Spotify library {key}: resuming at page {pages + 1} ({snapshot.Tracks.Count} cached tracks)."
+            : $"Spotify library {key}: starting a fresh walk.");
+
+        var withAddedAt = 0;
+        JsonDocument? page = null;
         try
         {
-            while (page != null && pages < MaxPages && result.Count < MaxItems)
+            if (!isLiked && pages == 0 && !fromStoredCursor)
+            {
+                page = await TryGetJsonAsync(url, ct);
+                if (page == null)
+                {
+                    Log.Debug($"Spotify playlists/{key}/items returned 404; falling back to /tracks.");
+                    url = $"{BaseUrl}/playlists/{Uri.EscapeDataString(key)}/tracks?limit=100";
+                    page = await GetJsonAsync(url, ct);
+                }
+            }
+            else
+            {
+                page = await GetJsonAsync(url!, ct);
+            }
+
+            while (page != null && pages < MaxPages && snapshot.Tracks.Count < MaxItems)
             {
                 using (page)
                 {
                     pages++;
-                    withAddedAt += AppendTracks(page.RootElement, null, result);
-                    Log.Debug($"Spotify playlist {playlistId}: page {pages}, {result.Count} tracks so far.");
-                    url = GetNextUrl(page.RootElement);
+                    var rows = new List<SourceTrack>();
+                    withAddedAt += AppendTracks(page.RootElement, playlistName, rows);
+                    foreach (var row in rows)
+                        if (seen.Add(row.Id)) snapshot.Tracks.Add(SpotifyCachedTrack.From(row));
+
+                    snapshot.PagesCompleted = pages;
+                    snapshot.NextUrl = GetNextUrl(page.RootElement);
+                    snapshot.Complete = string.IsNullOrEmpty(snapshot.NextUrl);
+                    snapshot.UpdatedUtc = DateTimeOffset.UtcNow;
+                    SpotifyLibraryCache.Save(snapshot);
+
+                    Log.Debug($"Spotify library {key}: page {pages}, {snapshot.Tracks.Count} tracks so far.");
+                    url = snapshot.NextUrl;
                 }
 
                 page = string.IsNullOrEmpty(url) ? null : await GetJsonAsync(url, ct);
@@ -222,32 +363,11 @@ public sealed class SpotifyApi
             page?.Dispose();
         }
 
-        Log.Debug($"Spotify playlist {playlistId}: {result.Count} items, {withAddedAt} with added_at");
-        if (pages >= MaxPages) Log.Warn($"Spotify playlist {playlistId}: stopped at the {MaxPages}-page cap ({result.Count} tracks).");
-        return result;
-    }
+        Log.Debug($"Spotify library {key}: {snapshot.Tracks.Count} items, {withAddedAt} with added_at, complete={snapshot.Complete}.");
+        if (pages >= MaxPages)
+            Log.Warn($"Spotify library {key}: stopped at the {MaxPages}-page cap ({snapshot.Tracks.Count} tracks).");
 
-    /// <summary>Every playable track from the user's Liked Songs.</summary>
-    public async Task<List<SourceTrack>> GetLikedSongsAsync(CancellationToken ct)
-    {
-        var result = new List<SourceTrack>();
-        string? url = $"{BaseUrl}/me/tracks?limit=50";
-        var pages = 0;
-        var withAddedAt = 0;
-
-        while (!string.IsNullOrEmpty(url) && pages < MaxPages && result.Count < MaxItems)
-        {
-            using var doc = await GetJsonAsync(url, ct);
-            pages++;
-
-            withAddedAt += AppendTracks(doc.RootElement, "Liked Songs", result);
-            Log.Debug($"Spotify liked songs: page {pages}, {result.Count} tracks so far.");
-            url = GetNextUrl(doc.RootElement);
-        }
-
-        Log.Debug($"Spotify liked songs: {result.Count} items, {withAddedAt} with added_at");
-        if (pages >= MaxPages) Log.Warn($"Spotify liked songs: stopped at the {MaxPages}-page cap ({result.Count} tracks).");
-        return result;
+        return snapshot.ToTracks(playlistName);
     }
 
     /// <summary>One track by id, or null when it no longer exists.</summary>
@@ -578,7 +698,8 @@ public sealed class SpotifyApi
     /// <summary>
     /// Send a GET and return the response for the caller to inspect and dispose.
     /// Handles the two retryable failures: a rejected token (refresh once) and
-    /// 429 with Retry-After (up to two waits, each capped at 10s).
+    /// 429 with Retry-After (small waits are retried; a long one trips the
+    /// quota gate and fails immediately with the real reset time).
     /// </summary>
     private Task<HttpResponseMessage> SendAsync(string url, CancellationToken ct) =>
         SendAsync(HttpMethod.Get, url, null, ct);
@@ -592,6 +713,11 @@ public sealed class SpotifyApi
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method, string url, string? jsonBody, CancellationToken ct)
     {
+        // Cheap local check first: while a long Retry-After block is active, do
+        // not even obtain a token, let alone send a request.
+        if (SpotifyQuota.TryGetBlocked(SpotifyQuota.WebApi, out var blockedUntil))
+            throw new SpotifyApiException(SpotifyQuota.ResetText(blockedUntil) + ".", 429, null);
+
         var isWrite = !string.Equals(method.Method, "GET", StringComparison.OrdinalIgnoreCase);
         var token = await GetTokenAsync(ct);
         var authRetried = false;
@@ -630,8 +756,19 @@ public sealed class SpotifyApi
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 var body = await response.Content.ReadAsStringAsync(ct);
-                var delay = GetRetryDelay(response);
+                var trueDelay = SpotifyQuota.ReadRetryAfter(response);
                 response.Dispose();
+
+                // A Retry-After longer than MaxRetryDelay is not a rate limit to
+                // ride out: it is a quota wall. Record it once, log the real
+                // value, and fail immediately instead of retrying into it.
+                if (trueDelay > SpotifyQuota.MaxRetryDelay)
+                {
+                    var until = SpotifyQuota.Trip(SpotifyQuota.WebApi, trueDelay);
+                    throw new SpotifyApiException(SpotifyQuota.ResetText(until) + ".", 429, body);
+                }
+
+                var delay = GetRetryDelay(trueDelay);
 
                 if (rateLimitRetries >= 2)
                 {
@@ -745,15 +882,8 @@ public sealed class SpotifyApi
         }
     }
 
-    private static TimeSpan GetRetryDelay(HttpResponseMessage response)
+    private static TimeSpan GetRetryDelay(TimeSpan delay)
     {
-        var retryAfter = response.Headers.RetryAfter;
-
-        TimeSpan delay;
-        if (retryAfter?.Delta is { } delta) delay = delta;
-        else if (retryAfter?.Date is { } date) delay = date - DateTimeOffset.UtcNow;
-        else delay = DefaultRetryDelay;
-
         if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
         return delay > MaxRetryDelay ? MaxRetryDelay : delay;
     }

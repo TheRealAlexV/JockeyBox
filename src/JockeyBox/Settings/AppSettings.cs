@@ -707,6 +707,13 @@ public class AppSettings
     public string SpotifyClientIdOverride { get; set; } = "";
     /// <summary>Loopback port for the OAuth callback; must match a Redirect URI on that app.</summary>
     public int SpotifyRedirectPort { get; set; } = 8888;
+
+    /// <summary>
+    /// How long a cached Liked Songs / playlist snapshot is trusted before a
+    /// background refresh. Default 6 hours; a fresh snapshot costs zero Spotify
+    /// requests, so this is the one knob that trades freshness for quota.
+    /// </summary>
+    public int SpotifyLibraryRefreshHours { get; set; } = 6;
     /// <summary>0 = automatic playlist sync disabled.</summary>
     public int YouTubeAutoSyncMinutes { get; set; }
     public int YouTubeSearchResults { get; set; } = 25;
