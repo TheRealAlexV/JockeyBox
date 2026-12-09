@@ -23,11 +23,16 @@ public sealed class AboutViewModel
     public string LinkUrl => "https://github.com/TheRealAlexV/JockeyBox";
 
     public AboutViewModel()
+        : this(ReadInformationalVersion())
     {
-        Assembly asm = Assembly.GetEntryAssembly() ?? typeof(AboutViewModel).Assembly;
-        string informational = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-                               ?? "unknown";
+    }
 
+    /// <summary>
+    /// Builds the view model from a known stamp instead of this process's assembly:
+    /// the seam a test uses to pin the abbreviation rules without stamping an exe.
+    /// </summary>
+    internal AboutViewModel(string informational)
+    {
         // Same split Diagnostics makes: the product version is the milestone part
         // ("2.2.0-m1") and the source revision follows the '+'. Nothing is hardcoded,
         // so the About window and the Diagnostics window cannot drift apart.
@@ -36,11 +41,24 @@ public sealed class AboutViewModel
         InformationalVersion = informational;
 
         string revision = plus > 0 ? informational[(plus + 1)..] : string.Empty;
-        Commit = revision.Length > 8 ? revision[..8] : revision;
+        // A build of uncommitted code stamps "<sha>-dirty". Abbreviating the sha
+        // must keep that tail, or the window reports a clean commit for an exe
+        // that contains code the commit does not have.
+        int dash = revision.IndexOf('-');
+        string sha = dash > 0 ? revision[..dash] : revision;
+        string tail = dash > 0 ? revision[dash..] : string.Empty;
+        Commit = (sha.Length > 8 ? sha[..8] : sha) + tail;
 
         BuildLine = Commit.Length == 0
             ? $"version {ProductVersion} \u00b7 commit unknown"
             : $"version {ProductVersion} \u00b7 commit {Commit}";
+    }
+
+    private static string ReadInformationalVersion()
+    {
+        Assembly asm = Assembly.GetEntryAssembly() ?? typeof(AboutViewModel).Assembly;
+        return asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+               ?? "unknown";
     }
 
     /// <summary>"2.2.0-m1" - the milestone the exe was published as.</summary>

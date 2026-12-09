@@ -20,6 +20,32 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJ="$ROOT/src/JockeyBox/JockeyBox.csproj"
 OUT="$ROOT/dist/portable"
 
+# -- version provenance ------------------------------------------------------
+# The SDK stamps ProductVersion as <Version>+<SourceRevisionId>, and
+# SourceRevisionId defaults to HEAD. That names a commit whose content is NOT in
+# the exe when src/ has uncommitted changes (the 2c9fc64e stamp on an exe built
+# from b523857's working tree). So build.sh passes the revision itself, with
+# "-dirty" appended when src/ is dirty, and logs which case it is. An
+# unavailable git checkout must not fail the build: no revision, no suffix.
+. "$ROOT/build/version-stamp.sh"
+BASE_VERSION="$(sed -nE 's:.*<Version>([^<]+)</Version>.*:\1:p' "$PROJ" | head -n 1)"
+if [ -z "$BASE_VERSION" ]; then
+  echo "build: FAILED - cannot read <Version> from $PROJ" >&2
+  exit 1
+fi
+GIT_SHA="$(git -C "$ROOT" --no-pager rev-parse HEAD 2>/dev/null || true)"
+DIRTY_SUFFIX="$(version_dirty_suffix "$(git -C "$ROOT" --no-pager status --porcelain -- src 2>/dev/null || true)")"
+STAMP="$(version_stamp "$BASE_VERSION" "$GIT_SHA" "$DIRTY_SUFFIX")"
+SOURCE_REVISION_ARGS=()
+if [ -n "$GIT_SHA" ]; then
+  SOURCE_REVISION_ARGS=("/p:SourceRevisionId=$GIT_SHA$DIRTY_SUFFIX")
+  TREE_STATE=clean
+  [ -n "$DIRTY_SUFFIX" ] && TREE_STATE=dirty
+  echo "==> Version stamp: $STAMP (src/ working tree $TREE_STATE)"
+else
+  echo "==> Version stamp: $STAMP (git unavailable, no revision suffix)"
+fi
+
 export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
 export PATH="$DOTNET_ROOT:$PATH"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
@@ -50,6 +76,7 @@ dotnet build "$PROJ" \
   --self-contained true \
   --no-incremental \
   /p:EnableWindowsTargeting=true \
+  "${SOURCE_REVISION_ARGS[@]+"${SOURCE_REVISION_ARGS[@]}"}" \
   -v:m 2>&1 | tee "$BUILD_LOG"
 BUILD_RC=${PIPESTATUS[0]}
 set -e
@@ -98,6 +125,7 @@ dotnet publish "$PROJ" \
   /p:PublishSingleFile=true \
   /p:IncludeNativeLibrariesForSelfExtract=true \
   /p:IncludeAllContentForSelfExtract=true \
+  "${SOURCE_REVISION_ARGS[@]+"${SOURCE_REVISION_ARGS[@]}"}" \
   -o "$OUT" \
   -v:m 2>&1 | tee "$PUBLISH_LOG"
 PUBLISH_RC=${PIPESTATUS[0]}
@@ -147,7 +175,7 @@ echo "build: exe host ok - entry point stamped at $STAMP_OFF of $HOST_SIZE host 
 # commit line reads as "unknown", never as valid.
 {
   md5sum "$OUT/JockeyBox.exe" | cut -d' ' -f1
-  echo "commit $(git -C "$ROOT" --no-pager rev-parse HEAD)"
+  echo "commit ${GIT_SHA:-unknown}"
 } > "$ROOT/dist/.exe-verified"
 
 # The publish step prints no MSBuild summary today; fold one in only if a future
