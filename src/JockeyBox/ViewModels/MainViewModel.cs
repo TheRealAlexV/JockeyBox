@@ -2675,6 +2675,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var musicPath = track.MusicPath ?? track.KaraokePath;
         var karaokePath = track.MusicPath != null ? track.KaraokePath : null;
 
+        // The single signal that answers "was a track even played?": every deck
+        // load writes one line before it touches audio.
+        Log.Info($"deck {deck}: load {musicPath}");
+
         try
         {
             target.SetTrack(musicPath, karaokePath, track.Title, track.Artist);
@@ -3704,31 +3708,93 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return new LyricsService.LyricsQuery(record.LyricsTitle, record.LyricsArtist);
     }
 
+    /// <summary>True when <paramref name="id"/> is one of this chain's provider ids.</summary>
+    private bool HasLyricsSource(string id)
+    {
+        var ids = _lyricsService.SourceIds;
+        for (int i = 0; i < ids.Count; i++)
+            if (string.Equals(ids[i], id, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     private async Task FetchLyricsAsync(TrackEntry track, string? preferredSourceId = null)
     {
+        // A fetch that cannot start must say so: without these the log shows no
+        // line at all, which reads exactly like a healthy fetch that found nothing.
+        if (track is null)
+        {
+            Log.Debug("lyrics: fetch skipped, no track");
+            return;
+        }
+        if (_lyricsService is null)
+        {
+            Log.Debug("lyrics: fetch skipped, no service");
+            return;
+        }
+
+        var trackId = $"{track.Artist} - {track.Title}";
+        if (preferredSourceId is { } pinned && !HasLyricsSource(pinned))
+            Log.Info($"lyrics: pinned source '{pinned}' is not in this chain, falling back to auto ({trackId})");
+
+        Log.Info($"lyrics: fetch start {trackId} (source={(preferredSourceId is null ? "auto" : "pinned")})");
+
         _lyricsCts?.Cancel();
         _lyricsCts = new CancellationTokenSource();
         var ct = _lyricsCts.Token;
 
-        LyricLines.Clear();
-        _currentLyricIndex = -1;
-        _lyricsSynced = false;
-        _lyricsDocument = null;
-        _lyricsBaseDocument = null;
-        _lyricsMissStatus = null;
-        _lyricsApplied = false;
-        LyricsStatus = "Fetching lyrics\u2026";
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
 
         try
         {
-            var lookup = await _lyricsService.GetLyricsAsync(track, ct, preferredSourceId, LyricsQueryFor(track));
-            if (ct.IsCancellationRequested) return;
+            // Inside the try on purpose: a fault while clearing the previous
+            // document must be logged, not fault the fire-and-forget task with
+            // no output.
+            LyricLines.Clear();
+            _currentLyricIndex = -1;
+            _lyricsSynced = false;
+            _lyricsDocument = null;
+            _lyricsBaseDocument = null;
+            _lyricsMissStatus = null;
+            _lyricsApplied = false;
+            LyricsStatus = "Fetching lyrics\u2026";
 
-            ApplyLyricsDocument(lookup.Document, lookup.MissStatus);
+            var lookup = await _lyricsService.GetLyricsAsync(track, ct, preferredSourceId, LyricsQueryFor(track));
+            var elapsedMs = (long)((System.Diagnostics.Stopwatch.GetTimestamp() - started)
+                * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+
+            if (ct.IsCancellationRequested)
+            {
+                Log.Info($"lyrics: fetch cancelled {trackId}");
+                return;
+            }
+
+            // The numbers must describe what the provider returned: the apply below
+            // mutates the same document instance (WordTimeline.Synthesize rewrites
+            // the word spans, and gap/edit rebuilds touch its lines), so reading
+            // them afterwards logs the render state, not the lookup.
+            var doc = lookup.Document;
+            var lineCount = doc?.Lines.Count ?? 0;
+            var wordCount = doc?.WordCount ?? 0;
+
+            ApplyLyricsDocument(doc, lookup.MissStatus);
+
+            if (doc is not null)
+                Log.Info($"lyrics: fetch ok {trackId} in {elapsedMs} ms via {doc.SourceId}, "
+                    + $"{lineCount} lines, {wordCount} word-timed");
+            else
+                Log.Info($"lyrics: miss {trackId}: {lookup.MissStatus}");
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            Log.Info($"lyrics: fetch cancelled {trackId}");
+        }
         catch (Exception ex)
         {
+            // Never swallow: the type, message and stack are what makes a failed
+            // lookup diagnosable from the log alone.
+            Log.Error($"lyrics: fetch error {trackId}", ex);
+            if (ex.StackTrace is { } stack)
+                Log.Error($"lyrics: fetch error stack {trackId}: {stack}");
             LyricsStatus = $"Lyrics error: {ex.Message}";
         }
     }

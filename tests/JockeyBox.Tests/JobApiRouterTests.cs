@@ -105,9 +105,12 @@ public sealed class JobApiRouterTests
             Assert.Equal(201, queued.Status);
             Assert.Contains("\"trackKey\":\"Song\"", queued.Json);
 
-            var id = built.Service.Store.ListActive().Count > 0
-                ? built.Service.Store.ListActive()[0].Id
-                : ExtractId(queued.Json);
+            // One snapshot: the worker can drain the queue between two ListActive()
+            // calls, so a Count check followed by an indexer races into
+            // ArgumentOutOfRangeException on a fast machine. An empty snapshot
+            // falls back to the id the POST already returned.
+            var active = built.Service.Store.ListActive();
+            var id = active.Count > 0 ? active[0].Id : ExtractId(queued.Json);
 
             var one = built.Router.Handle("GET", $"/jobs/{id}", null, auth);
             Assert.Equal(200, one.Status);

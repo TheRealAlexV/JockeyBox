@@ -624,9 +624,15 @@ public class LyricsService
         {
             throw; // the caller cancelled - stop the whole lookup
         }
-        catch
+        catch (Exception ex)
         {
-            return null; // broken/unreachable provider must not break the chain
+            // A broken/unreachable provider must not break the chain, but it must
+            // not vanish either: without this line a track that failed every
+            // source looks exactly like one that has no lyrics.
+            Log.Error($"lyrics: provider {provider.Id} failed for {track.Artist} - {track.Title}", ex);
+            if (ex.StackTrace is { } stack)
+                Log.Error($"lyrics: provider {provider.Id} stack: {stack}");
+            return null;
         }
     }
 
