@@ -44,6 +44,7 @@ public sealed class SongJobService : IDisposable
     };
 
     private readonly SongJobStore _store;
+    private readonly TrackRepository _tracks;
     private readonly Func<string, TrackRecord?> _resolveTrack;
     private readonly KaraokeAssetRepository _assets;
     private readonly TrackMetadataStore _metadata;
@@ -73,6 +74,7 @@ public sealed class SongJobService : IDisposable
         ActivityFeed? activity = null)
     {
         _store = new SongJobStore(db);
+        _tracks = new TrackRepository(db);
         _resolveTrack = resolveTrack;
         _assets = assets;
         _metadata = metadata;
@@ -189,23 +191,27 @@ public sealed class SongJobService : IDisposable
 
         var row = ActivityRowFor(job);
 
+        // The current stage travels with the work, never read back off the mutable
+        // row: BeginStage patches the store, not this local copy of the job.
+        var stage = job.Stage;
+
         if (ct.IsCancellationRequested)
         {
-            CancelJob(job, row);
+            CancelJob(job, row, stage);
             return;
         }
 
-        var record = _resolveTrack(job.TrackKey);
+        var record = ResolveTrack(job.TrackKey);
         if (record is null)
         {
-            Fail(job, row, "track_not_found", "the track is no longer in the library");
+            Fail(job, row, stage, "track_not_found", "the track is no longer in the library");
             return;
         }
 
         var track = BuildEntry(job.TrackKey, record);
         if (string.IsNullOrWhiteSpace(track.MusicPath) || !File.Exists(track.MusicPath))
         {
-            Fail(job, row, "source_missing", "the source file does not exist");
+            Fail(job, row, stage, "source_missing", "the source file does not exist");
             return;
         }
 
@@ -214,7 +220,7 @@ public sealed class SongJobService : IDisposable
         try { sourceHash = HashFile(track.MusicPath); }
         catch (Exception ex)
         {
-            Fail(job, row, "source_unreadable", ex.Message);
+            Fail(job, row, stage, "source_unreadable", ex.Message);
             return;
         }
 
@@ -223,7 +229,7 @@ public sealed class SongJobService : IDisposable
             // ---- separate-lead ------------------------------------------------
             var leadPath = StemPath(track, KaraokeStemMode.VocalsOnly);
             var leadSkipped = IsFresh(record.Id, AudioVariant.Vocals, leadPath, sourceHash);
-            if (!BeginStage(job, row, StageSeparateLead, 5, "separating lead vocal", !leadSkipped, ct)) return;
+            if (!BeginStage(job, row, StageSeparateLead, 5, "separating lead vocal", !leadSkipped, ct, out stage)) return;
 
             if (!leadSkipped)
                 leadPath = await SeparateAsync(track, leadPath, KaraokeStemMode.VocalsOnly, 5, 35, row, ct);
@@ -233,7 +239,7 @@ public sealed class SongJobService : IDisposable
             // ---- separate-backing ---------------------------------------------
             var backingPath = StemPath(track, KaraokeStemMode.InstrumentalKeepBacking);
             var backingSkipped = IsFresh(record.Id, AudioVariant.Backing, backingPath, sourceHash);
-            if (!BeginStage(job, row, StageSeparateBacking, 40, "separating backing track", !backingSkipped, ct)) return;
+            if (!BeginStage(job, row, StageSeparateBacking, 40, "separating backing track", !backingSkipped, ct, out stage)) return;
 
             if (!backingSkipped)
                 backingPath = await SeparateAsync(track, backingPath, KaraokeStemMode.InstrumentalKeepBacking, 40, 20, row, ct);
@@ -241,27 +247,27 @@ public sealed class SongJobService : IDisposable
             CompleteStage(job.Id, StageSeparateBacking, 58, backingSkipped ? "backing track already present" : "backing track ready", artifacts, row);
 
             // ---- fetch-lyrics -------------------------------------------------
-            if (!BeginStage(job, row, StageFetchLyrics, 60, "fetching lyrics", true, ct)) return;
+            if (!BeginStage(job, row, StageFetchLyrics, 60, "fetching lyrics", true, ct, out stage)) return;
             var (lyricLines, cacheKey, lrclibStarts) = await FetchLyricsAsync(track, ct);
             artifacts = artifacts with { Lyrics = cacheKey };
             CompleteStage(job.Id, StageFetchLyrics, 68, $"{lyricLines.Count} lyric lines", artifacts, row);
 
             // ---- align --------------------------------------------------------
-            if (!BeginStage(job, row, StageAlign, 68, "aligning words to the lead", true, ct)) return;
-            var aligned = await AlignAsync(job.Id, leadPath, lyricLines, 68, 20, ct);
+            if (!BeginStage(job, row, StageAlign, 68, "aligning words to the lead", true, ct, out stage)) return;
+            var aligned = await AlignAsync(job.Id, job.TrackKey, leadPath, lyricLines, 68, 20, ct);
 
             // ---- reconcile ----------------------------------------------------
-            if (!BeginStage(job, row, StageReconcile, 88, "reconciling against line times", true, ct)) return;
+            if (!BeginStage(job, row, StageReconcile, 88, "reconciling against line times", true, ct, out stage)) return;
             var timings = LrcReconcile.Reconcile(aligned, lrclibStarts);
             if (timings.Count == 0)
-                throw new SongJobFault("no_timings");
+                throw new SongJobFault("no_timings", "reconcile produced no timed lines");
 
             _metadata.SetLyricLineTimings(track.RelativeKey, timings);
             artifacts = artifacts with { Timings = timings.Count };
             CompleteStage(job.Id, StageReconcile, 94, $"{timings.Count} timed lines", artifacts, row);
 
             // ---- write-assets -------------------------------------------------
-            if (!BeginStage(job, row, StageWriteAssets, 94, "writing the manifest", true, ct)) return;
+            if (!BeginStage(job, row, StageWriteAssets, 94, "writing the manifest", true, ct, out stage)) return;
             WriteAsset(record.Id, AudioVariant.Vocals, leadPath, sourceHash,
                 SeparationModels.For(KaraokeStemMode.VocalsOnly).Filename, record.DurationMs);
             WriteAsset(record.Id, AudioVariant.Backing, backingPath, sourceHash,
@@ -283,15 +289,15 @@ public sealed class SongJobService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            CancelJob(job, row);
+            CancelJob(job, row, stage);
         }
         catch (SongJobFault fault)
         {
-            Fail(job, row, fault.Reason, fault.Reason);
+            Fail(job, row, stage, fault.Reason, fault.Detail);
         }
         catch (Exception ex)
         {
-            Fail(job, row, "unexpected", ex.Message);
+            Fail(job, row, stage, "unexpected", ex.Message);
         }
         finally
         {
@@ -307,11 +313,17 @@ public sealed class SongJobService : IDisposable
     /// skipped stage so the test seam (and the operator) sees no work. False
     /// return means cancellation was observed at the boundary.
     /// </summary>
-    private bool BeginStage(SongJob job, ActivityRow row, string stage, int progress, string detail, bool work, CancellationToken ct)
+    private bool BeginStage(
+        SongJob job, ActivityRow row, string stage, int progress, string detail, bool work,
+        CancellationToken ct, out string currentStage)
     {
+        // The stage this call is about to run, handed back so a failure reports it
+        // instead of whatever `job` was loaded with when the pipeline started.
+        currentStage = stage;
+
         if (ct.IsCancellationRequested)
         {
-            CancelJob(job, row);
+            CancelJob(job, row, stage);
             return false;
         }
 
@@ -346,7 +358,8 @@ public sealed class SongJobService : IDisposable
         TrackEntry track, string outputPath, KaraokeStemMode mode,
         int progress, int span, ActivityRow row, CancellationToken ct)
     {
-        if (outputPath.Length == 0) throw new SongJobFault("no_output_path");
+        if (outputPath.Length == 0)
+            throw new SongJobFault("no_output_path", "the separation output path is empty");
         ct.ThrowIfCancellationRequested();
 
         if (SeparateOverride is { } stub)
@@ -372,12 +385,14 @@ public sealed class SongJobService : IDisposable
 
         var chosen = docs.FirstOrDefault(d =>
             d.Lines is { Count: > 0 } && d.Lines.Any(l => !string.IsNullOrWhiteSpace(l.Text)));
-        if (chosen is null) throw new SongJobFault("no_lyrics");
+        if (chosen is null)
+            throw new SongJobFault("no_lyrics", "no provider supplied timed lyric lines");
 
         var lines = chosen.Lines
             .Where(l => !string.IsNullOrWhiteSpace(l.Text))
             .ToList();
-        if (lines.Count == 0) throw new SongJobFault("no_lyrics");
+        if (lines.Count == 0)
+            throw new SongJobFault("no_lyrics", "the chosen lyrics document had no text lines");
 
         var cacheKey = LyricsService.CacheKey(track.Artist, track.Title, track.Duration, chosen.SourceId);
 
@@ -391,7 +406,8 @@ public sealed class SongJobService : IDisposable
     }
 
     private async Task<IReadOnlyList<LyricLine>> AlignAsync(
-        string jobId, string leadPath, IReadOnlyList<LyricLine> lines, int progress, int span, CancellationToken ct)
+        string jobId, string trackKey, string leadPath, IReadOnlyList<LyricLine> lines,
+        int progress, int span, CancellationToken ct)
     {
         var texts = lines.Select(l => l.Text).ToList();
 
@@ -407,11 +423,21 @@ public sealed class SongJobService : IDisposable
                 var scaled = progress + (int)Math.Round(span * Math.Clamp(p.Percent, 0, 100) / 100.0);
                 _store.Update(jobId, new SongJobPatch { Progress = scaled, Detail = p.Stage });
             });
-            result = await _aligner.AlignAsync(leadPath, texts, languageHint: null, reporter, ct);
+            result = await _aligner.AlignAsync(
+                leadPath, texts, languageHint: null, reporter, ct, trackKey);
         }
 
-        if (!result.Ok) throw new SongJobFault(result.Reason ?? "align_failed");
-        if (result.Lines is not { Count: > 0 }) throw new SongJobFault("align_empty");
+        if (!result.Ok)
+        {
+            // The sidecar's message is the human sentence; the reason stays the
+            // machine token, so the row's error field is never "timeout: ...".
+            var sentence = string.IsNullOrWhiteSpace(result.Detail)
+                ? "the sidecar gave no detail; see logs/align-failures"
+                : result.Detail;
+            throw new SongJobFault(result.Reason ?? "align_failed", sentence);
+        }
+        if (result.Lines is not { Count: > 0 })
+            throw new SongJobFault("align_empty", "the sidecar returned no timed lines");
         return result.Lines;
     }
 
@@ -445,27 +471,73 @@ public sealed class SongJobService : IDisposable
             && string.Equals(row.SourceHash, sourceHash, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void Fail(SongJob job, ActivityRow row, string reason, string message)
+    /// <summary>
+    /// Stop the pipeline with <paramref name="stage"/> (the stage that actually
+    /// failed, not the row's last checkpoint), <paramref name="reason"/> (the
+    /// machine token, which is the whole of the row's <c>error</c>) and
+    /// <paramref name="detail"/> (the human sentence, which follows the stage name
+    /// in the row's <c>detail</c>). The two fields carry different kinds of text
+    /// and are never the same token twice. Extra diagnostic text a stage holds
+    /// (the aligner's sidecar message) is part of the sentence, never the token.
+    /// </summary>
+    private void Fail(
+        SongJob job, ActivityRow row, string stage, string reason, string detail)
     {
+        var reasonText = string.IsNullOrWhiteSpace(reason) ? "unexpected" : reason.Trim();
+        var sentence = string.IsNullOrWhiteSpace(detail) ? "the stage failed" : detail.Trim();
+        if (string.Equals(sentence, reasonText, StringComparison.Ordinal))
+        {
+            // A caller that repeated the token as its sentence: keep the fields
+            // distinct rather than printing the same word twice.
+            sentence = "the stage failed";
+        }
+
+        var staged = $"{Describe(stage)}: {sentence}";
         _store.Update(job.Id, new SongJobPatch
         {
             State = "failed",
-            Error = reason,
-            Detail = $"{Describe(job.Stage)}: {message}",
+            Error = reasonText,
+            Detail = staged,
         });
-        _activity.Finish(row, DownloadState.Failed, message, reason);
-        Log.Warn($"song job failed: {job.TrackKey} ({job.Id}) at {job.Stage}: {reason}: {message}");
+        _activity.Finish(row, DownloadState.Failed, staged, reasonText);
+        Log.Warn($"song job failed: {job.TrackKey} ({job.Id}) at {stage} — {reasonText} — {staged}");
     }
 
-    private void CancelJob(SongJob job, ActivityRow row)
+    /// <summary>
+    /// Resolve a job's track key, newest truth first: the host's resolver, then
+    /// the live in-memory snapshot, then the durable <c>tracks</c> table. A
+    /// brand-new home fills those on different paths - the legacy import writes
+    /// the table, the runtime scan publishes the snapshot - so consulting only
+    /// one of them loses a track the other already holds on the first POST.
+    /// <para>A job key can still carry the original path case while the library
+    /// keys every row on the case-folded path, so a miss is retried once through
+    /// <see cref="LibraryKeys.PathKey"/> - the same rule
+    /// <see cref="TrackRepository.GetByPathKey"/> uses, not a second comparison.</para>
+    /// </summary>
+    private TrackRecord? ResolveTrack(string trackKey)
+    {
+        var record = _resolveTrack(trackKey) ?? LibraryDatabase.Snapshot.Current.FindByKey(trackKey);
+        if (record is not null) return record;
+
+        var folded = LibraryKeys.PathKey(trackKey);
+        if (!string.Equals(folded, trackKey, StringComparison.Ordinal))
+        {
+            record = _resolveTrack(folded) ?? LibraryDatabase.Snapshot.Current.FindByKey(folded);
+            if (record is not null) return record;
+        }
+
+        return _tracks.GetByPathKey(trackKey);
+    }
+
+    private void CancelJob(SongJob job, ActivityRow row, string stage)
     {
         _store.Update(job.Id, new SongJobPatch
         {
             State = "cancelled",
-            Detail = $"cancelled at {job.Stage}",
+            Detail = $"cancelled at {stage}",
         });
         _activity.Finish(row, DownloadState.Cancelled, "cancelled");
-        Log.Info($"song job cancelled: {job.TrackKey} ({job.Id}) at {job.Stage}");
+        Log.Info($"song job cancelled: {job.TrackKey} ({job.Id}) at {stage}");
     }
 
     private ActivityRow ActivityRowFor(SongJob job)
@@ -539,7 +611,16 @@ public sealed class SongJobService : IDisposable
 
     private sealed class SongJobFault : Exception
     {
-        public SongJobFault(string reason) : base(reason) => Reason = reason;
+        public SongJobFault(string reason, string detail) : base(reason)
+        {
+            Reason = reason;
+            Detail = detail;
+        }
+
+        /// <summary>The machine token: the row's <c>error</c>, never a sentence.</summary>
         public string Reason { get; }
+
+        /// <summary>The human sentence: what happened, stage name added by <see cref="Fail"/>.</summary>
+        public string Detail { get; }
     }
 }

@@ -40,6 +40,29 @@ public sealed class TrackRepositoryTests
         Assert.Equal("Dancing Queen (Remastered)", tracks.GetById(first)!.Title);
     }
 
+    /// <summary>
+    /// A lookup key that still carries the original case (a job key, a scan entry)
+    /// must find the row whose stored <c>path_key</c> was case-folded.
+    /// </summary>
+    [Fact]
+    public void GetByPathKey_NormalisesTheKeyItIsGiven()
+    {
+        using var fixture = new TestDatabase();
+        var tracks = fixture.Tracks;
+
+        var id = tracks.Upsert(new TrackRecord
+        {
+            Path = fixture.PathFor("Music/Sean Jacobs - Young.mp3"),
+            Title = "Young",
+            Artist = "Sean Jacobs",
+        });
+
+        var originalCase = fixture.PathFor("Music/Sean Jacobs - Young.mp3");
+        Assert.NotNull(tracks.GetByPathKey(originalCase));
+        Assert.NotNull(tracks.GetByPathKey(originalCase.ToUpperInvariant()));
+        Assert.NotNull(tracks.GetByPathKey(originalCase.Replace('/', '\\')));
+    }
+
     [Fact]
     public void Upsert_KeepsRowId_AndRefreshesTimestamps()
     {

@@ -278,11 +278,17 @@ public sealed class TrackRepository
 
     public TrackRecord? GetByPath(string path) => GetByPathKey(LibraryKeys.PathKey(path));
 
+    /// <summary>
+    /// The row for one path key, or null. <paramref name="pathKey"/> is normalised
+    /// here - the same <see cref="LibraryKeys.PathKey"/> rule that wrote
+    /// <c>tracks.path_key</c> - so a caller holding an original-case path (a job
+    /// key, a scan entry) cannot miss a row whose stored key is case-folded.
+    /// </summary>
     public TrackRecord? GetByPathKey(string pathKey) => _db.Read(conn =>
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"SELECT {Columns} FROM tracks WHERE path_key = @key LIMIT 1;";
-        cmd.Parameters.AddWithValue("@key", pathKey);
+        cmd.Parameters.AddWithValue("@key", LibraryKeys.PathKey(pathKey));
         using var reader = cmd.ExecuteReader();
         return reader.Read() ? Read(reader) : null;
     });
