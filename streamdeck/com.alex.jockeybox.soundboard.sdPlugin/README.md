@@ -83,8 +83,14 @@ the inspector.
 
 ## Configure port and token
 
-Both are **plugin-wide** (global settings), so one trip through the property
-inspector covers every key.
+**Normally there is nothing to configure.** JockeyBox publishes the endpoint it
+actually bound - the port and the token it requires - to
+`%APPDATA%\JockeyBox\api-endpoint.json`, and the plugin prefers that file over
+whatever is saved. A token the app rotates is picked up on the next refused
+request, without a restart and without pasting anything.
+
+The inspector's values are the fallback for when that file is absent (a
+sandboxed app home, or an app that has never run):
 
 1. Select a pad key (or a panic key) in the Stream Deck app.
 2. In the inspector's **Connection** panel set:
@@ -95,8 +101,8 @@ inspector covers every key.
      `X-JockeyBox-Token` header, and as `?token=` on the WebSocket.
 3. **Test connection** should say `connected to 127.0.0.1:<port>`.
 
-Values are stored by Stream Deck, not hardcoded. Leaving the token empty only
-works if JockeyBox itself has no API token configured.
+Values are stored by Stream Deck, not hardcoded. A published endpoint wins over
+them; an empty token only works if JockeyBox itself has no API token configured.
 
 ### Bind a key to a pad
 
@@ -174,6 +180,7 @@ src/actions/panic.ts       stop-all key
 src/bridge.ts              single source of truth: state, throttled repaint, WS client
 src/api.ts                 loopback HTTP client + API errors
 src/config.ts              global-settings normalisation (port, token)
+src/endpoint.ts            reads the endpoint the app publishes (%APPDATA%\JockeyBox\api-endpoint.json)
 src/render.ts              SVG key artwork as data URIs
 ui/pad.html, pi.js, pi.css property inspector
 imgs/                      static PNGs for the manifest and default key art
@@ -190,8 +197,11 @@ Stream Deck will fail to register (there is no host socket) — that is expected
 
 - **Everything shows a red `!`** — JockeyBox is not running, or the port is
   wrong. Press **Test connection** in the inspector.
-- **Red `!` plus a rejected token** — copy `ApiToken` from JockeyBox settings into
-  the inspector again (it is trimmed; whitespace does not matter).
+- **Red `!` plus a rejected token** — the app publishes its token to
+  `%APPDATA%\JockeyBox\api-endpoint.json`; a token rejected despite that file
+  means the file belongs to a different app home or a sandboxed run. As a
+  fallback, copy `ApiToken` from JockeyBox settings into the inspector (it is
+  trimmed; whitespace does not matter).
 - **`PICK PAD`** — the key has no `soundId`; choose a pad in the inspector.
 - **`NOT FOUND`** — the pad was deleted in JockeyBox; choose another one.
 - **Key does nothing and flashes red** — the HTTP call failed; check the log for

@@ -10,7 +10,9 @@ import assert from "node:assert/strict";
 import { ApiError, JockeyBoxClient } from "./.build/api.mjs";
 import { Bridge } from "./.build/bridge.mjs";
 import { normalizeSettings } from "./.build/config.mjs";
+import { endpointFilePath, mergeEndpoint, parsePublishedEndpoint, readPublishedEndpoint } from "./.build/endpoint.mjs";
 import { keyImage, shortTitle } from "./.build/render.mjs";
+import { join } from "node:path";
 
 const ok = (label) => console.log(`  ok  ${label}`);
 
@@ -40,6 +42,38 @@ const ok = (label) => console.log(`  ok  ${label}`);
   assert.equal(normalizeSettings({ port: "nope" }).port, 17890, "garbage port falls back");
   assert.equal(normalizeSettings({ port: 17891.7 }).port, 17891, "port is an integer");
   ok("config: defaults, string/number ports, clamping, token trim");
+}
+
+// --------------------------------------------------------------- endpoint
+{
+  const published = { port: 28100, token: "abc" };
+  assert.deepEqual(mergeEndpoint({ port: 17890, token: "" }, published), published);
+  assert.deepEqual(
+    mergeEndpoint({ port: 17890, token: "stale" }, published),
+    published,
+    "a published endpoint beats a pasted one (rotation heals)",
+  );
+  assert.deepEqual(
+    mergeEndpoint({ port: 17890, token: "pasted" }, null),
+    { port: 17890, token: "pasted" },
+    "nothing published keeps the saved settings",
+  );
+  assert.deepEqual(mergeEndpoint({ port: 17890, token: "x" }, { port: 28100, token: "" }), {
+    port: 28100,
+    token: "",
+  });
+  assert.equal(endpointFilePath({ APPDATA: "C:\\Users\\a\\AppData\\Roaming" }), join("C:\\Users\\a\\AppData\\Roaming", "JockeyBox", "api-endpoint.json"));
+  assert.equal(endpointFilePath({ XDG_CONFIG_HOME: "/tmp/xdg" }), join("/tmp/xdg", "JockeyBox", "api-endpoint.json"));
+  assert.equal(endpointFilePath({}), null);
+  assert.deepEqual(parsePublishedEndpoint({ port: "28100", token: "t" }), null, "string port is ignored");
+  assert.deepEqual(parsePublishedEndpoint({ port: 0 }), null, "out-of-range port is ignored");
+  assert.deepEqual(parsePublishedEndpoint({ port: 28100, token: " t " }), { port: 28100, token: "t" });
+  assert.equal(readPublishedEndpoint({}, () => { throw new Error("missing"); }), null);
+  assert.deepEqual(
+    readPublishedEndpoint({ APPDATA: "C:\\r" }, () => JSON.stringify({ port: 28100, token: "tok" })),
+    { port: 28100, token: "tok" },
+  );
+  ok("endpoint: published port/token wins, bad or missing file falls back");
 }
 
 // -------------------------------------------------------------------- api

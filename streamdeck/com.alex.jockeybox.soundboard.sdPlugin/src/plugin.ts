@@ -2,7 +2,8 @@ import streamDeck from "@elgato/streamdeck";
 
 import { PanicAction } from "./actions/panic.js";
 import { PadAction } from "./actions/pad.js";
-import { normalizeSettings } from "./config.js";
+import { normalizeSettings, type EndpointConfig } from "./config.js";
+import { mergeEndpoint, readPublishedEndpoint } from "./endpoint.js";
 import { log, logError } from "./log.js";
 import { bridge } from "./runtime.js";
 
@@ -60,8 +61,17 @@ streamDeck.ui.onSendToPlugin(async (ev) => {
   }
 });
 
+/** Last global settings seen, so a re-read never resurrects a stale save. */
+let savedSettings: unknown = {};
+
+/** Saved settings, corrected by whatever the app last published. */
+function resolveConfig(): EndpointConfig {
+  return mergeEndpoint(normalizeSettings(savedSettings), readPublishedEndpoint());
+}
+
 streamDeck.settings.onDidReceiveGlobalSettings((ev) => {
-  bridge.setConfig(normalizeSettings(ev.settings));
+  savedSettings = ev.settings;
+  bridge.setConfig(resolveConfig());
 });
 
 streamDeck.system.onSystemDidWakeUp(() => {
@@ -71,8 +81,10 @@ streamDeck.system.onSystemDidWakeUp(() => {
 async function main(): Promise<void> {
   await streamDeck.connect();
 
-  const settings = await streamDeck.settings.getGlobalSettings();
-  bridge.setConfig(normalizeSettings(settings));
+  savedSettings = await streamDeck.settings.getGlobalSettings();
+  bridge.setConfig(resolveConfig());
+  // A token the app rotates must heal on the next refusal, not on a restart.
+  bridge.setEndpointResolver(() => resolveConfig());
   bridge.start();
 
   log(

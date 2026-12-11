@@ -71,6 +71,7 @@ export class Bridge {
   private socketBackoff = WS_MIN_BACKOFF_MS;
   private socketTimer: ReturnType<typeof setTimeout> | undefined;
   private stopped = true;
+  private endpointResolver: (() => EndpointConfig) | undefined;
 
   // ------------------------------------------------------------- lifecycle
 
@@ -119,6 +120,27 @@ export class Bridge {
 
   get endpoint(): EndpointConfig {
     return this.config;
+  }
+
+  /**
+   * Lets an auth refusal re-read the endpoint the app publishes. A token the app
+   * rotates then heals on the next poll instead of needing a restart or a paste.
+   */
+  setEndpointResolver(resolver: () => EndpointConfig): void {
+    this.endpointResolver = resolver;
+  }
+
+  private reResolveEndpoint(): void {
+    if (!this.endpointResolver) return;
+    try {
+      const next = this.endpointResolver();
+      if (!sameConfig(this.config, next)) {
+        log(`published endpoint changed; using 127.0.0.1:${next.port}`);
+        this.setConfig(next);
+      }
+    } catch (error) {
+      warn("could not re-read the published endpoint", error);
+    }
   }
 
   // ------------------------------------------------------------- keys
@@ -340,10 +362,17 @@ export class Bridge {
   private recordFailure(error: unknown, context: string): void {
     const apiError = error instanceof ApiError ? error : undefined;
     switch (apiError?.kind) {
-      case "auth":
-        this.status = "unauthorized";
-        this.message = "token rejected — check the token in the property inspector";
+      case "auth": {
+        // Before telling the operator to paste anything, ask the app: it may
+        // have rotated its token, and it publishes the new one.
+        const before = this.config;
+        this.reResolveEndpoint();
+        if (sameConfig(before, this.config)) {
+          this.status = "unauthorized";
+          this.message = "token rejected — check the token in the property inspector";
+        }
         break;
+      }
       case "offline":
         this.status = "offline";
         this.message = apiError.message;

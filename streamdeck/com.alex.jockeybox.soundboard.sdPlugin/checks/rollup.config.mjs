@@ -12,7 +12,7 @@ const plugins = () => [
 ];
 
 /** @type {import("rollup").RollupOptions[]} */
-export default ["render", "bridge", "api", "config"].map((name) => ({
+export default ["render", "bridge", "api", "config", "endpoint"].map((name) => ({
   input: `src/${name}.ts`,
   output: { file: `checks/.build/${name}.mjs`, format: "es" },
   plugins: plugins(),
