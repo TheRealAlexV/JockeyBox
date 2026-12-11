@@ -269,6 +269,85 @@
         </Grid>
     </HierarchicalDataTemplate>
 
+    <!-- ============ Flat library row: the LIBRARY tab's detailed list ============
+         The same six columns, widths, typography and badge strip as the tree leaf
+         above, bound to the row itself (a TrackEntry) instead of a BrowserNode:
+         the list has no folder levels, so a node would add nothing to carry.
+         One row design, not a second one - the widths here are the widths the
+         shared column header (TrackColumnHeaders) is drawn to. -->
+    <DataTemplate x:Key="LibraryTrackRow" DataType="{x:Type lib:TrackEntry}">
+        <Grid Style="{StaticResource TrackRowGrid}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="48"/>
+                <ColumnDefinition Width="0.5*" MinWidth="36" MaxWidth="150"/>
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.219*" MaxWidth="46" MinWidth="0"/>
+                <ColumnDefinition Width="0.276*" MaxWidth="58" MinWidth="0"/>
+                <ColumnDefinition Width="0.286*" MaxWidth="60" MinWidth="0"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Tag title, or the file name when the file has no title tag:
+                 the same string "Track name" sorts on. The tooltip carries the
+                 path, which is the detail the list exists to show. -->
+            <TextBlock Grid.Column="0" Style="{StaticResource TrackTitle}"
+                       Text="{Binding DisplayTitle}" ToolTip="{Binding RelativePath}"/>
+            <TextBlock Grid.Column="1" Style="{StaticResource TrackCellDim}"
+                       Text="{Binding Artist}" ToolTip="{Binding Artist}"/>
+            <TextBlock Grid.Column="2" Style="{StaticResource TrackCellNum}"
+                       Text="{Binding BpmText}"/>
+            <TextBlock Grid.Column="3" Style="{StaticResource TrackCellNum}"
+                       Text="{Binding KeyText}"
+                       ToolTip="Musical key: ~ marks a key estimated from the audio, not tagged"/>
+            <TextBlock Grid.Column="4" Style="{StaticResource TrackCellNum}"
+                       Text="{Binding DurationText}"/>
+
+            <StackPanel Grid.Column="5" Orientation="Horizontal"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                <ItemsControl ItemsSource="{Binding Variants.Badges}" VerticalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock ToolTip="{Binding Label}"
+                                       AutomationProperties.Name="{Binding Label}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeSlot}">
+                                        <Setter Property="Text" Value="{Binding Icon}"/>
+                                        <Setter Property="Foreground"
+                                                Value="{DynamicResource TextBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Variant}" Value="Karaoke">
+                                                <Setter Property="Foreground"
+                                                        Value="{DynamicResource AccentABrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="{x:Static lib:VariantGlyphs.Absent}"
+                           ToolTip="No audio file found for this track"
+                           AutomationProperties.Name="No audio file found">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeSlot}">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Variants.Count}" Value="0">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </StackPanel>
+        </Grid>
+    </DataTemplate>
+
     <!-- ================= Remote track row (Spotify + YouTube playlists) ================= -->
     <DataTemplate x:Key="RemoteTrackRow">
         <Grid Style="{StaticResource TrackRowGrid}">

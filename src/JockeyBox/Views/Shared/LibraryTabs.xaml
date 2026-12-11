@@ -102,6 +102,66 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- ===== The library's flat detailed list (LIBRARY tab, LIST layout) =====
+             Rows keep the catalogue's 28 px height and the queue row's hover and
+             selection language, with one difference: no left accent bar while
+             merely hovered, because a library row carries no queue position. The
+             accent goes on the selected row only, so "where am I" is one state,
+             not two. -->
+        <Style x:Key="LibraryListRow" TargetType="ListViewItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListViewItem">
+                        <!-- The accent is an overlay, not a border: a 2 px border would
+                             shift every cell of a selected row 2 px out of line with
+                             the shared column header above it. -->
+                        <Border x:Name="bd" Background="Transparent">
+                            <Grid>
+                                <Border x:Name="bar" Width="2" HorizontalAlignment="Left"
+                                        Background="Transparent"/>
+                                <ContentPresenter VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background"
+                                        Value="{StaticResource HoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="bd" Property="Background"
+                                        Value="{StaticResource SelectionBrush}"/>
+                                <Setter TargetName="bar" Property="Background"
+                                        Value="{StaticResource AccentABrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="LibraryList" TargetType="ListView">
+            <Setter Property="Background" Value="{StaticResource PanelBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource LibraryListRow}"/>
+            <Setter Property="SelectionMode" Value="Single"/>
+            <Setter Property="Focusable" Value="True"/>
+            <!-- Horizontal scrolling stays off for the same reason as the tree: the
+                 six columns are laid out to fit (TrackRows.xaml), and a row that
+                 could scroll sideways would hide its own badge strip. -->
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Visible"/>
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+            <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+            <Setter Property="VirtualizingPanel.CacheLength" Value="1"/>
+            <Setter Property="VirtualizingPanel.CacheLengthUnit" Value="Page"/>
+        </Style>
+
         <Style x:Key="BrowserTabControl" TargetType="TabControl">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>

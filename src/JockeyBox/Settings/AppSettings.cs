@@ -20,14 +20,21 @@ public enum LyricsFollowMode
 }
 
 /// <summary>
-/// How the library browser groups tracks: by tag-derived artist/album
-/// (<see cref="ArtistAlbum"/>), or by the folder layout on disk
-/// (<see cref="Path"/>). Persisted as a number in settings.json.
+/// How the library browser shows tracks: grouped into a tree by tag-derived
+/// artist/album (<see cref="ArtistAlbum"/>), grouped by the folder layout on
+/// disk (<see cref="Path"/>), or as one flat detailed list ordered by the sort
+/// strip (<see cref="List"/>). Persisted as a number in settings.json.
 /// </summary>
 public enum LibraryLayout
 {
     ArtistAlbum = 0,
     Path = 1,
+
+    /// <summary>
+    /// Every row in one list, no grouping: the only layout where the sort strip
+    /// orders each row rather than the rows inside a group.
+    /// </summary>
+    List = 2,
 }
 
 /// <summary>

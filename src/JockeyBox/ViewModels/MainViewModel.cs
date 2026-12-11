@@ -239,6 +239,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
         TracksView = CollectionViewSource.GetDefaultView(Tracks);
         TracksView.Filter = FilterTrack;
 
+        // The flat list binds this view, never the collection: CustomSort is what
+        // makes the strip's field reorder every row, and a ListCollectionView is
+        // the only view that carries a comparer. Sorting is applied on fill, under
+        // one DeferRefresh, so 800 rows cost one sort pass instead of 800.
+        LibraryRowsView = CollectionViewSource.GetDefaultView(LibraryRows);
+        ((ListCollectionView)LibraryRowsView).CustomSort =
+            new TrackSortComparer(_librarySortField, _librarySortDescending);
+
         // A rescan replaces TrackEntry instances, but membership is a set of
         // library keys: only a change to the *key set* invalidates a cached
         // answer. A scan raises this once per added row, so the scan itself
@@ -444,6 +452,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<TrackEntry> Tracks { get; } = new();
     public ICollectionView TracksView { get; }
     public ObservableCollection<BrowserNode> BrowserRoots { get; } = new();
+
+    /// <summary>
+    /// The flat detailed list's rows: exactly what the tree would show, with no
+    /// folder levels. Filled only in <see cref="LibraryLayout.List"/>; the tree
+    /// collections are left alone, so switching back restores the same folders,
+    /// selection and scroll without a rebuild from scratch.
+    /// </summary>
+    public ObservableCollection<TrackEntry> LibraryRows { get; } = new();
+
+    /// <summary>
+    /// The list's order. <see cref="ListCollectionView.CustomSort"/> is the
+    /// shared <see cref="TrackSortComparer"/> built from the strip's field and
+    /// direction, so every row moves - not the rows inside one album.
+    /// </summary>
+    public ICollectionView LibraryRowsView { get; }
+
     public ObservableCollection<LyricLineViewModel> LyricLines { get; } = new();
 
     /// <summary>
@@ -493,13 +517,29 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private string _lastSelectedTrackKey = "";
 
     /// <summary>
-    /// How the library tree groups tracks: tag-derived artist → album, or the
-    /// on-disk folder path. Persisted on change.
+    /// How the library browser shows tracks: artist → album tree, on-disk folder
+    /// tree, or one flat detailed list. Persisted on change.
     /// </summary>
     [ObservableProperty] private LibraryLayout _layout;
 
     public bool IsArtistAlbumLayout => Layout == LibraryLayout.ArtistAlbum;
     public bool IsPathLayout => Layout == LibraryLayout.Path;
+
+    /// <summary>True in the flat detailed list: the tree is hidden, the list shows every row.</summary>
+    public bool IsListLayout => Layout == LibraryLayout.List;
+
+    /// <summary>True in either tree layout; the list is hidden.</summary>
+    public bool IsTreeLayout => Layout != LibraryLayout.List;
+
+    /// <summary>
+    /// Every folder open, as the header button last left it. A rebuild (search,
+    /// rescan, layout switch) re-opens the same way, so "expand all" survives the
+    /// next keystroke instead of silently collapsing.
+    /// </summary>
+    [ObservableProperty] private bool _isAllExpanded;
+
+    /// <summary>The single expand/collapse button's face: it says what the click does.</summary>
+    public string ExpandAllLabel => IsAllExpanded ? "\u2B06 Collapse all" : "\u2B07 Expand all";
 
     [ObservableProperty] private bool _isPlaying;
     [ObservableProperty] private double _positionSeconds;
@@ -907,7 +947,21 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         OnPropertyChanged(nameof(IsArtistAlbumLayout));
         OnPropertyChanged(nameof(IsPathLayout));
+        OnPropertyChanged(nameof(IsListLayout));
+        OnPropertyChanged(nameof(IsTreeLayout));
         RebuildBrowser();
+
+        // Entering the list: the tree is hidden, so a leaf left selected there
+        // would win the "tree row, else flat row" resolution every command uses
+        // and the operator's next click in the list would act on an invisible row.
+        // The key is kept (a null selection never clears it), so the tree comes
+        // back selected on the same track.
+        if (value == LibraryLayout.List) SelectedTreeNode = null;
+
+        // The empty-list hint depends on the layout as well as on the row count, so a
+        // switch has to re-read it: RebuildBrowser does not raise this property.
+        OnPropertyChanged(nameof(IsLibraryListEmpty));
+        OnPropertyChanged(nameof(SortScopeHint));
     }
 
     [RelayCommand]
@@ -915,6 +969,69 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void ShowPathLayout() => Layout = LibraryLayout.Path;
+
+    [RelayCommand]
+    private void ShowListLayout() => Layout = LibraryLayout.List;
+
+    // ---- expand / collapse all -------------------------------------------
+
+    /// <summary>Open every folder at every depth (the header's one toggle button).</summary>
+    [RelayCommand]
+    private void ToggleExpandAll() => SetAllExpanded(!IsAllExpanded);
+
+    /// <summary>Open every folder at every depth.</summary>
+    [RelayCommand]
+    private void ExpandAll() => SetAllExpanded(true);
+
+    /// <summary>Close every folder at every depth.</summary>
+    [RelayCommand]
+    private void CollapseAll() => SetAllExpanded(false);
+
+    partial void OnIsAllExpandedChanged(bool value) =>
+        OnPropertyChanged(nameof(ExpandAllLabel));
+
+    private void SetAllExpanded(bool expanded)
+    {
+        using (PerfTrace.Measure(expanded ? "tree.expand-all" : "tree.collapse-all"))
+        {
+            foreach (var root in BrowserRoots) SetExpanded(root, expanded);
+        }
+        IsAllExpanded = expanded;
+    }
+
+    /// <summary>
+    /// Set one subtree's state by writing <see cref="BrowserNode.IsExpanded"/>,
+    /// which is what the tree's two-way binding reads.
+    ///
+    /// <para>The old code wrote <c>TreeViewItem.IsExpanded</c> on containers. That
+    /// only reached rows the virtualising panel had realised, so level 3 and every
+    /// off-screen root were skipped, and containers created later were born closed.
+    /// The model walk has no such holes: realised rows follow the binding at once and
+    /// virtualised ones pick the state up when they are scrolled into view.</para>
+    /// </summary>
+    private static void SetExpanded(BrowserNode node, bool expanded)
+    {
+        if (!node.IsFolder) return;
+        node.IsExpanded = expanded;
+        foreach (var child in node.Children) SetExpanded(child, expanded);
+    }
+
+    /// <summary>
+    /// What the chosen sort can do in the current layout, said out loud. A tree
+    /// can only order rows *inside* a group, so a field with no group meaning
+    /// would otherwise look like a broken control. Empty in the flat list, where
+    /// the field orders every row and there is nothing to explain.
+    /// </summary>
+    public string SortScopeHint => IsListLayout
+        ? ""
+        : _librarySortField switch
+        {
+            TrackSortField.TrackName => "Track name orders rows inside each group. LIST orders every row.",
+            TrackSortField.Bpm => "BPM orders rows inside each group. LIST orders every row.",
+            TrackSortField.Key => "Key orders rows inside each group. LIST orders every row.",
+            TrackSortField.Length => "Length orders rows inside each group. LIST orders every row.",
+            _ => "",
+        };
 
     private const string UnknownArtist = "Unknown Artist";
 
@@ -2024,6 +2141,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (string.IsNullOrWhiteSpace(key)) return;
 
         _lastSelectedTrackKey = TrackKey(key);
+
+        // The list layout does not rebuild the tree, so a node found here is the
+        // pre-rescan one and may still hold a track the rescan deleted - it would then
+        // win the "tree row, else flat row" resolution every command uses. The row is
+        // the only selection that exists in this layout.
+        if (IsListLayout)
+        {
+            SelectedTrack = FindRow(_lastSelectedTrackKey);
+            SelectedTreeNode = null;
+            return;
+        }
+
         var node = FindByKey(BrowserRoots, _lastSelectedTrackKey);
         SelectedTreeNode = node;
         if (node != null) node.IsSelected = true;
@@ -2273,17 +2402,80 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         // A playlist with no search text is rebuilt straight from the frozen key
         // set: O(rows), not O(library). Everything else filters the library.
-        if (TryBuildPlaylistTracks(out var rows))
+        List<TrackEntry> rows;
+        if (!TryBuildPlaylistTracks(out rows))
         {
-            BuildTree(rows, Layout);
+            using (PerfTrace.Measure("tree.filter"))
+                rows = Tracks.Where(FilterTrack).ToList();
+        }
+
+        // The list and the tree read the same rows, so the search text, the
+        // playlist filter and the sort field mean the same thing in both.
+        if (Layout == LibraryLayout.List)
+        {
+            BuildLibraryRows(rows);
             return;
         }
 
-        List<TrackEntry> filtered;
-        using (PerfTrace.Measure("tree.filter"))
-            filtered = Tracks.Where(FilterTrack).ToList();
-        BuildTree(filtered, Layout);
+        BuildTree(rows, Layout);
     }
+
+    /// <summary>
+    /// Fill the flat detailed list. The tree's collections are deliberately left
+    /// untouched: switching back to a tree layout rebuilds from them, which is
+    /// also where the folders' expanded state is read.
+    ///
+    /// <para>One <see cref="ListCollectionView.DeferRefresh"/> wraps the fill, so the
+    /// view's sort and filter are applied once, when the block ends, instead of on
+    /// every <c>Add</c>: 800 rows cost one sort pass rather than 800. The row change
+    /// notifications themselves still flow one per <c>Add</c> - it is the view's
+    /// refresh, not the notification stream, that is deferred.</para>
+    /// </summary>
+    private void BuildLibraryRows(List<TrackEntry> rows)
+    {
+        using (PerfTrace.Measure("list.rows"))
+        using (LibraryRowsView.DeferRefresh())
+        {
+            // The arrival position of each row, captured before any sort: WPF sorts a
+            // collection view with an unstable introsort, so equal BPM/length rows would
+            // otherwise land in arbitrary order and disagree with the tree, which gets
+            // this order for free from LINQ's stable OrderBy. Same map on every sort,
+            // including a later strip change, so the two layouts tie-break alike.
+            var rank = new Dictionary<object, int>(rows.Count);
+            for (int i = 0; i < rows.Count; i++) rank[rows[i]] = i;
+            _libraryRowRank = rank;
+
+            // Re-stated here, not only on a strip change: a layout switch may be
+            // the first time the list has sorted since the field last moved.
+            ((ListCollectionView)LibraryRowsView).CustomSort =
+                new TrackSortComparer(_librarySortField, _librarySortDescending, rank);
+            LibraryRows.Clear();
+            foreach (var track in rows) LibraryRows.Add(track);
+        }
+
+        // Carry the selection across a layout switch and across a filter that
+        // still contains the row; a row the filter removed yields null, which
+        // disables the commands instead of leaving a stale target behind.
+        // SelectedTrack is the flat-row slot every command already falls back to
+        // (SelectedFileTrack, AddToQueue, KaraokeTarget), so the menu acts on the
+        // list row exactly as it acts on a tree leaf.
+        SelectedTrack = FindRow(_lastSelectedTrackKey);
+        OnPropertyChanged(nameof(IsLibraryListEmpty));
+    }
+
+    /// <summary>The row in the flat list whose track carries <paramref name="key"/>.</summary>
+    private TrackEntry? FindRow(string key)
+    {
+        if (key.Length == 0) return null;
+        foreach (var row in LibraryRows)
+        {
+            if (TrackKey(row.RelativeKey) == key) return row;
+        }
+        return null;
+    }
+
+    /// <summary>True when the list has nothing to show; the panel prints the hint instead of a blank pane.</summary>
+    public bool IsLibraryListEmpty => IsListLayout && LibraryRows.Count == 0;
 
     /// <summary>
     /// Rows of the active playlist in library order, without a filter pass over
@@ -2341,6 +2533,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             foreach (var root in BrowserRoots)
                 RestoreExpanded(root, expanded);
+
+            // "Expand all" is a standing choice, so a rebuild keeps it: the
+            // search keystroke that rebuilds the tree must not fold it back up.
+            // RestoreExpanded ran first, so a node the operator opened by hand
+            // stays open too.
+            if (IsAllExpanded)
+                foreach (var root in BrowserRoots) SetExpanded(root, true);
         }
 
         var restored = selectedKey.Length == 0
@@ -2349,6 +2548,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SelectedTreeNode = restored;
         if (restored != null)
             restored.IsSelected = true;
+
+        // The flat-row slot mirrors the tree: a leaf selects its track, a folder
+        // row (or nothing) clears it, so a row left selected in the list can never
+        // linger as the target while a folder is what the operator is looking at.
+        SelectedTrack = restored?.Track;
 
         // The playlist commands answer from the leaves/frozen state just replaced.
         QueueActivePlaylistCommand.NotifyCanExecuteChanged();
@@ -2363,15 +2567,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void BuildArtistAlbumTree(List<TrackEntry> tracks)
     {
         using var _scope = PerfTrace.Measure("tree.build-album");
-        var artists = tracks
+        var grouped = tracks
             .GroupBy(t => GroupKey(t.Artist), StringComparer.Ordinal)
             .Select(g => new
             {
                 Key = g.Key,
                 Name = Norm(g.First().Artist) is { Length: > 0 } name ? name : UnknownArtist,
                 Tracks = g,
-            })
-            .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase);
+            });
+
+        // Artist rows follow the strip's direction when the strip sorts on Artist:
+        // that is the field the rows are named by, so A→Z or Z→A is what the
+        // operator asked for. Every other field leaves the artist order ascending
+        // and orders rows inside each artist instead, so switching to BPM never
+        // reshuffles the artist rail underneath the pointer.
+        var artists = _librarySortField == TrackSortField.Artist && _librarySortDescending
+            ? grouped.OrderByDescending(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
+            : grouped.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase);
 
         var roots = new List<BrowserNode>(tracks.Count > 0 ? 64 : 0);
 
@@ -2425,7 +2637,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private IComparer<TrackEntry> TrackOrder =>
         new TrackSortComparer(_librarySortField, _librarySortDescending);
 
-    /// <summary>Path layout: folder tree straight from <see cref="TrackEntry.RelativePath"/> (unchanged behaviour).</summary>
     /// <summary>Create a leaf node and remember it for the next rebuild's detach pass.</summary>
     private BrowserNode Leaf(TrackEntry track)
     {
@@ -2627,11 +2838,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         LoadTrack(SelectedTrack);
     }
 
-    /// <summary>Load a track from the tree view (right-click or double-click).</summary>
+    /// <summary>Load the selected browser row: a tree leaf, or a flat-list row.</summary>
     [RelayCommand]
     private void LoadSelectedTreeTrack()
     {
-        if (SelectedTreeNode?.Track is { } track)
+        if ((SelectedTreeNode?.Track ?? SelectedTrack) is { } track)
             LoadTrack(track);
     }
 
@@ -2782,7 +2993,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
     partial void OnSelectedTrackChanged(TrackEntry? value)
     {
         AddToQueueCommand.NotifyCanExecuteChanged();
+        PlayKaraokeSelectedCommand.NotifyCanExecuteChanged();
+        QueueKaraokeSelectedCommand.NotifyCanExecuteChanged();
         NotifyMediaCommandStates();
+        // The flat list's row is the selected row when the tree has none; the
+        // menu's take lists and the karaoke commands must describe it too.
+        RefreshTrackMenuVariants();
+        if (value is not null) _lastSelectedTrackKey = TrackKey(value.RelativeKey);
     }
 
     partial void OnSelectedTreeNodeChanged(BrowserNode? value)
@@ -2796,6 +3013,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _lastSelectedTrackKey = value.Track is { } track
             ? TrackKey(track.RelativeKey)
             : ""; // a folder row carries no track to restore
+
+        // The flat-row slot mirrors the tree row: a leaf's track, or nothing when a
+        // folder is what is selected. Every command resolves "tree row, else flat
+        // row", so a track left behind in the flat slot would be a second selection
+        // the operator cannot see, and a folder click would act on it.
+        SelectedTrack = value.Track;
     }
 
     /// <summary>Add the library selection (tree row or list row) to the end of the queue.</summary>

@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Windows.Data;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using JockeyBox.Library;
+using JockeyBox.Settings;
 
 namespace JockeyBox.ViewModels;
 
@@ -312,6 +314,13 @@ public partial class MainViewModel
     private bool _librarySortDescending;
 
     /// <summary>
+    /// Arrival position of each flat-list row, captured on fill. WPF's CustomSort is
+    /// an unstable introsort; this is the tie-break that keeps equal rows in the order
+    /// the tree's stable OrderBy gives them, across every later re-sort.
+    /// </summary>
+    private IReadOnlyDictionary<object, int>? _libraryRowRank;
+
+    /// <summary>
     /// Filter + sort for the library tree. The filter drives the tree's existing
     /// search; the sort fields drive the leaf order in <see cref="BuildTree"/>,
     /// including the playlist path.
@@ -322,15 +331,28 @@ public partial class MainViewModel
         SetLibrarySort);
 
     /// <summary>
-    /// Store the sort strip's choice and rebuild through the one tree-refresh
-    /// path, so a sort change never starts a second builder beside the search one.
+    /// Store the sort strip's choice and give it effect.
+    ///
+    /// <para>In the flat list the comparer <em>is</em> the order, so a new field
+    /// re-sorts the collection view in place: every row moves, and the selection
+    /// and scroll position survive because nothing was rebuilt. A tree decides
+    /// its folder order and its leaf order while it is built, so there the same
+    /// change goes back through the one tree-refresh path - the search path -
+    /// rather than starting a second builder beside it.</para>
     /// </summary>
     private void SetLibrarySort(TrackSortField field, bool descending)
     {
         if (_librarySortField == field && _librarySortDescending == descending) return;
         _librarySortField = field;
         _librarySortDescending = descending;
-        RebuildBrowser();
+
+        if (Layout == LibraryLayout.List)
+            ((ListCollectionView)LibraryRowsView).CustomSort =
+                new TrackSortComparer(field, descending, _libraryRowRank);
+        else
+            RebuildBrowser();
+
+        OnPropertyChanged(nameof(SortScopeHint));
     }
 
     /// <summary>
@@ -364,7 +386,10 @@ public partial class MainViewModel
     {
         if (_trackMenu is not { } caps) return;
 
-        var track = SelectedTreeNode?.Track;
+        // The tree leaf or the flat-list row: the same resolution every command
+        // in this menu uses, so the take list never describes a different row
+        // from the one the item acts on.
+        var track = SelectedTreeNode?.Track ?? SelectedTrack;
         var variants = track?.Variants ?? VariantAvailability.None;
 
         caps.SetVariantItems(

@@ -58,6 +58,15 @@ public partial class TrackEntry : ObservableObject
     public string Title { get; set; } = "";
     public string Artist { get; set; } = "";
     public string Album { get; set; } = "";
+
+    /// <summary>
+    /// The name a flat row shows: the tagged title, or the file name when the
+    /// file carries none, so a row is never blank. "Track name" orders on
+    /// <see cref="Title"/>, so the first column and that order name the same thing.
+    /// </summary>
+    public string DisplayTitle => Title.Length > 0
+        ? Title
+        : System.IO.Path.GetFileName(RelativePath.Replace('\\', '/'));
     /// <summary>
     /// Musical key as the file's tag states it ("8A", "Am", "F#m"), or the
     /// analysed estimate when the file has no key tag. Null when neither exists,

@@ -20,6 +20,19 @@
                 <ResourceDictionary Source="/JockeyBox;component/Views/Shared/TrackMenu.xaml"/>
                 <ResourceDictionary Source="/JockeyBox;component/Views/Shared/LibraryTabs.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+
+            <!-- One look for the three view pills (ARTIST, PATH, LIST): plain text
+                 when inactive, the filled pill when active, exactly like every tab
+                 and segmented control on the window. Defined once so the three
+                 cannot drift apart; each button adds only its own active trigger. -->
+            <Style x:Key="LayoutPill" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                <Setter Property="FontSize" Value="10"/>
+                <Setter Property="Padding" Value="7,3"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                <Setter Property="Cursor" Value="Hand"/>
+            </Style>
         </ResourceDictionary>
     </UserControl.Resources>
 
@@ -46,15 +59,11 @@
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
                                     VerticalAlignment="Center" Margin="12,0,0,0">
                             <Button Content="ARTIST"
-                                    ToolTip="Group tracks by tagged artist and album"
+                                    ToolTip="Group tracks into an artist &#x2192; album tree"
+                                    AutomationProperties.Name="Artist and album tree"
                                     Command="{Binding ShowArtistAlbumLayoutCommand}">
                                 <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                        <Setter Property="FontSize" Value="10"/>
-                                        <Setter Property="Padding" Value="7,3"/>
-                                        <Setter Property="Background" Value="Transparent"/>
-                                        <Setter Property="BorderThickness" Value="0"/>
-                                        <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                    <Style TargetType="Button" BasedOn="{StaticResource LayoutPill}">
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsArtistAlbumLayout}" Value="True">
                                                 <Setter Property="Background" Value="{StaticResource BorderBrush}"/>
@@ -65,17 +74,34 @@
                                 </Button.Style>
                             </Button>
                             <Button Content="PATH" Margin="2,0,0,0"
-                                    ToolTip="Group tracks by their folder path"
+                                    ToolTip="Group tracks into a tree by their folder path"
+                                    AutomationProperties.Name="Folder tree"
                                     Command="{Binding ShowPathLayoutCommand}">
                                 <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                        <Setter Property="FontSize" Value="10"/>
-                                        <Setter Property="Padding" Value="7,3"/>
-                                        <Setter Property="Background" Value="Transparent"/>
-                                        <Setter Property="BorderThickness" Value="0"/>
-                                        <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+                                    <Style TargetType="Button" BasedOn="{StaticResource LayoutPill}">
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsPathLayout}" Value="True">
+                                                <Setter Property="Background" Value="{StaticResource BorderBrush}"/>
+                                                <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <!-- A rule between the two groupings and the one flat view:
+                                 ARTIST and PATH answer "how are rows grouped", LIST
+                                 answers "are they grouped at all". Without it the three
+                                 read as one three-way choice and LIST looks like a
+                                 third grouping. -->
+                            <Border Width="1" Margin="6,3" Background="{StaticResource BorderBrush}"/>
+                            <Button Content="LIST"
+                                    ToolTip="Every track in one detailed list, ordered by the sort"
+                                    AutomationProperties.Name="Detailed list"
+                                    Command="{Binding ShowListLayoutCommand}">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource LayoutPill}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsListLayout}" Value="True">
                                                 <Setter Property="Background" Value="{StaticResource BorderBrush}"/>
                                                 <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
                                             </DataTrigger>
@@ -96,15 +122,43 @@
                                         Content="{Binding LibraryView}"
                                         ContentTemplate="{StaticResource FilterSortStrip}"/>
 
+                        <!-- What the chosen sort can do in this layout. A tree can
+                             only order rows inside a group, so a field with no group
+                             meaning would otherwise look like a dead control; the
+                             line says so and names the way to get the flat order.
+                             Collapsed (zero height) when there is nothing to explain,
+                             so the list view costs no vertical space for it. -->
+                        <TextBlock Text="{Binding SortScopeHint}" FontSize="10"
+                                   Margin="0,4,0,0" TextWrapping="Wrap"
+                                   Foreground="{StaticResource TextDimBrush}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding SortScopeHint}" Value="">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                     Margin="0,6,0,0">
                             <Button Content="+ Queue" Margin="0,0,4,0"
                                     FontSize="10" Padding="6,3"
                                     ToolTip="Add the selected track to the playback queue (Ctrl+Q)"
                                     Command="{Binding AddToQueueCommand}"/>
-                            <Button x:Name="ExpandButton" Content="&#x2B07; Expand all"
+                            <!-- One button, two jobs, and the face says which: the
+                                 command walks the model (BrowserNode.IsExpanded) at
+                                 every depth, so it also reaches rows the virtualising
+                                 panel has not realised yet. -->
+                            <Button x:Name="ExpandButton" Content="{Binding ExpandAllLabel}"
                                     Margin="0,0,4,0" FontSize="10" Padding="6,3"
-                                    Click="OnExpandAllClick"/>
+                                    Command="{Binding ToggleExpandAllCommand}"
+                                    ToolTip="Open or close every folder in the browser"
+                                    AutomationProperties.Name="Expand or collapse all folders"
+                                    Visibility="{Binding IsTreeLayout,
+                                                 Converter={StaticResource BoolToVisibility}}"/>
                             <Button Content="Load &#x25B6;" Margin="4,0,0,0"
                                     Command="{Binding LoadSelectedTreeTrackCommand}"/>
                         </StackPanel>
@@ -396,6 +450,8 @@
                                       ItemTemplate="{StaticResource LibraryNodeRow}"
                                       ContextMenu="{StaticResource TrackMenu}"
                                       Tag="{Binding TrackMenu}"
+                                      Visibility="{Binding IsTreeLayout,
+                                                   Converter={StaticResource BoolToVisibility}}"
                                       ScrollViewer.CanContentScroll="True"
                                       ScrollViewer.VerticalScrollBarVisibility="Visible"
                                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -499,6 +555,37 @@
                                     </Style>
                                 </TreeView.ItemContainerStyle>
                             </TreeView>
+
+                            <!-- The flat detailed list. Same rows, no folders: the
+                                 sort strip's field then orders EVERY row, which is the
+                                 whole reason this view exists. It shares the header
+                                 above and the row template with the tree, so a track
+                                 looks identical in both and switching layouts never
+                                 changes what is where on the row.
+
+                                 Same virtualisation as the tree: 800+ rows bind in one
+                                 pass and only what is on screen becomes a container. -->
+                            <ListView x:Name="LibraryList"
+                                      Style="{StaticResource LibraryList}"
+                                      ItemsSource="{Binding LibraryRowsView}"
+                                      ItemTemplate="{StaticResource LibraryTrackRow}"
+                                      SelectedItem="{Binding SelectedTrack, Mode=TwoWay}"
+                                      MouseDoubleClick="OnListDoubleClick"
+                                      PreviewMouseRightButtonDown="OnListRightClick"
+                                      KeyDown="OnListKeyDown"
+                                      ContextMenu="{StaticResource TrackMenu}"
+                                      Tag="{Binding TrackMenu}"
+                                      AutomationProperties.Name="Library tracks"
+                                      Visibility="{Binding IsListLayout,
+                                                   Converter={StaticResource BoolToVisibility}}"/>
+
+                            <!-- Nothing to show: said in words, not as a blank pane
+                                 with a column header over it. -->
+                            <TextBlock Text="No tracks match the filter."
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       FontSize="12" Foreground="{StaticResource TextDimBrush}"
+                                       Visibility="{Binding IsLibraryListEmpty,
+                                                    Converter={StaticResource BoolToVisibility}}"/>
 
                             <!-- Busy state: a playlist resolves off the UI thread and is
                                  applied as one batch, so the tree is only ever empty or

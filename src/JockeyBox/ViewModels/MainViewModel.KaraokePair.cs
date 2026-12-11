@@ -200,7 +200,7 @@ public partial class MainViewModel
     [RelayCommand(CanExecute = nameof(CanKaraokeSelected))]
     private void PlayKaraokeSelected(AudioVariant? variant)
     {
-        if (SelectedTreeNode?.Track is not { } track) return;
+        if ((SelectedTreeNode?.Track ?? SelectedTrack) is not { } track) return;
         LoadKaraokePair(track, variant ?? AudioVariant.Karaoke);
     }
 
@@ -219,7 +219,7 @@ public partial class MainViewModel
     [RelayCommand(CanExecute = nameof(CanKaraokeSelected))]
     private void QueueKaraokeSelected()
     {
-        if (SelectedTreeNode?.Track is { } track) EnqueueKaraokePair(track);
+        if ((SelectedTreeNode?.Track ?? SelectedTrack) is { } track) EnqueueKaraokePair(track);
     }
 
     /// <summary>
@@ -235,7 +235,8 @@ public partial class MainViewModel
                    + "(karaoke on deck A, original on deck B).";
     }
 
-    private bool CanKaraokeSelected() => HasKaraokePairOnDisk(SelectedTreeNode?.Track);
+    private bool CanKaraokeSelected() =>
+        HasKaraokePairOnDisk(SelectedTreeNode?.Track ?? SelectedTrack);
 
     // ---- helpers ------------------------------------------------------------
 

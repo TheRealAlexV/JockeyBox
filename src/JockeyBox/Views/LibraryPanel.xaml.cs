@@ -18,18 +18,29 @@ namespace JockeyBox.Views;
 /// </summary>
 public partial class LibraryPanel : UserControl
 {
-    private bool _expanded;
     private bool _seamBound;
+    private bool _layoutFocusBound;
 
     public LibraryPanel()
     {
         InitializeComponent();
 
         // TreeView.SelectedItem is read-only, so the view model is fed from here.
+        // The list's selection needs no handler: it is a two-way binding to the
+        // view model's flat-row slot.
         TrackTree.SelectedItemChanged += (_, e) =>
         {
             if (e.NewValue is BrowserNode node && DataContext is MainViewModel vm)
                 vm.SelectedTreeNode = node;
+        };
+
+        // A row the view model selects (a rebuild carrying the selection across,
+        // or a layout switch) has to be brought on screen: ListView only scrolls
+        // for selection it drove itself.
+        LibraryList.SelectionChanged += (_, e) =>
+        {
+            if (e.AddedItems.Count == 1 && e.AddedItems[0] is not null)
+                LibraryList.ScrollIntoView(e.AddedItems[0]);
         };
 
         // The playlist rail's seam. Bound on Loaded rather than here because the dock
@@ -39,6 +50,32 @@ public partial class LibraryPanel : UserControl
         // once, so reopening the panel cannot reset a position the operator dragged.
         Loaded += (_, _) => TryBindSeam();
         DataContextChanged += (_, _) => TryBindSeam();
+
+        // Switching to the list should land the keyboard in it, not leave focus on
+        // the button that was clicked. Bound the same way as the seam: the host sets
+        // the DataContext after construction, and only once.
+        Loaded += (_, _) => TryBindLayoutFocus();
+        DataContextChanged += (_, _) => TryBindLayoutFocus();
+    }
+
+    private void TryBindLayoutFocus()
+    {
+        if (_layoutFocusBound || DataContext is not MainViewModel vm) return;
+        _layoutFocusBound = true;
+
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(MainViewModel.Layout) || !vm.IsListLayout) return;
+
+            // Deferred to Loaded: the rebuild that carried the selection across ran
+            // while the list was still collapsed, so ScrollIntoView had nothing to
+            // measure. By Loaded the list is laid out and can take focus.
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                LibraryList.Focus();
+                if (LibraryList.SelectedItem is { } row) LibraryList.ScrollIntoView(row);
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+        };
     }
 
     private void TryBindSeam()
@@ -54,26 +91,6 @@ public partial class LibraryPanel : UserControl
                                 "Resize the playlist rail", vm.SettingsRef, otherMin: 350);
     }
 
-    /// <summary>Expand/collapse top-level folder nodes only (one level) to avoid TreeView container explosion.</summary>
-    private void OnExpandAllClick(object sender, RoutedEventArgs e)
-    {
-        _expanded = !_expanded;
-        ExpandButton.Content = _expanded ? "\u2B06 Collapse all" : "\u2B07 Expand all";
-        foreach (var item in TrackTree.Items)
-        {
-            if (TrackTree.ItemContainerGenerator.ContainerFromItem(item) is TreeViewItem tvi && tvi.HasItems)
-            {
-                tvi.IsExpanded = _expanded;
-                // Also expand immediate sub-folders for convenience.
-                foreach (var child in tvi.Items)
-                {
-                    if (tvi.ItemContainerGenerator.ContainerFromItem(child) is TreeViewItem cvi && cvi.HasItems)
-                        cvi.IsExpanded = _expanded;
-                }
-            }
-        }
-    }
-
     private void OnTrackDoubleClick(object sender, MouseButtonEventArgs e)
     {
         var item = FindAncestor<TreeViewItem>(e.OriginalSource as DependencyObject);
@@ -86,6 +103,39 @@ public partial class LibraryPanel : UserControl
     {
         var item = FindAncestor<TreeViewItem>(e.OriginalSource as DependencyObject);
         if (item != null) item.IsSelected = true;
+    }
+
+    // ---- the flat detailed list ------------------------------------------
+    //
+    // The list needs the same three gestures the tree has, and nothing more:
+    // open on double-click, select before the context menu opens, and Enter on
+    // the keyboard. Its selection is a plain two-way binding to the view model,
+    // so there is no SelectedItemChanged handler beside the tree's.
+
+    private void OnListDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null
+            && DataContext is MainViewModel vm)
+        {
+            vm.LoadSelectedTreeTrackCommand.Execute(null);
+        }
+    }
+
+    private void OnListRightClick(object sender, MouseButtonEventArgs e)
+    {
+        var item = FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
+        if (item != null) item.IsSelected = true;
+    }
+
+    /// <summary>
+    /// Enter loads the row, like a double-click. The list navigates with the arrow
+    /// keys and Home/End on its own; this is the missing "and play it" key.
+    /// </summary>
+    private void OnListKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || DataContext is not MainViewModel vm) return;
+        vm.LoadSelectedTreeTrackCommand.Execute(null);
+        e.Handled = true;
     }
 
     /// <summary>
