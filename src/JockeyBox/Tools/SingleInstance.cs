@@ -51,9 +51,17 @@ public static class SingleInstance
             .ToLowerInvariant();
     }
 
-    public static string MutexName(string home) => $@"Local\JockeyBox-{KeyFor(home)}";
+    /// <summary>
+    /// Appended to the mutex and activation-event names. Null in every shipped path.
+    /// The test assembly sets it once so a test process cannot collide with a live
+    /// app even if it somehow resolved the same home: the named object is different,
+    /// so <c>TryAcquire</c> creates its own instead of finding the operator's.
+    /// </summary>
+    public static string? NameSuffix { get; set; }
 
-    private static string ActivateName(string home) => $@"Local\JockeyBox-{KeyFor(home)}-activate";
+    public static string MutexName(string home) => $@"Local\JockeyBox-{KeyFor(home)}{NameSuffix}";
+
+    private static string ActivateName(string home) => $@"Local\JockeyBox-{KeyFor(home)}{NameSuffix}-activate";
 
     /// <summary>The owner's pid, written beside the stores it protects.</summary>
     public static string PidFile(string home) => Path.Combine(home, "instance.pid");

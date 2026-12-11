@@ -51,16 +51,21 @@ public static class ApiPortOption
         return new Resolution(LocalApiServer.DefaultPort, Origin.Default);
     }
 
+    /// <summary>
+    /// Parse a port. 0 is legal and means "the OS chooses": the test suite sets
+    /// <c>JOCKEYBOX_API_PORT=0</c> so a test host can never bind 17890 and answer the
+    /// operator's plugin. Anything else must be a real port.
+    /// </summary>
     private static Resolution? Parsed(string raw, Origin origin) =>
         int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int port)
-        && port is > 0 and <= 65535
+        && port is >= 0 and <= 65535
             ? new Resolution(port, origin)
             : null;
 
     /// <summary>A bad override is loud but not fatal: fall back to the default port.</summary>
     private static Resolution Fallback(string raw, string source)
     {
-        Log.Warn($"local api: ignoring {source}={raw}; not a port 1-65535. Using {LocalApiServer.DefaultPort}");
+        Log.Warn($"local api: ignoring {source}={raw}; not a port 0-65535. Using {LocalApiServer.DefaultPort}");
         return new Resolution(LocalApiServer.DefaultPort, Origin.Default);
     }
 }

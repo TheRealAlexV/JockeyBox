@@ -65,7 +65,6 @@ public sealed class ApiPortOptionTests
     }
 
     [Theory]
-    [InlineData("0")]
     [InlineData("70000")]
     [InlineData("nonsense")]
     [InlineData("")]
@@ -75,6 +74,21 @@ public sealed class ApiPortOptionTests
 
         Assert.Equal(LocalApiServer.DefaultPort, resolution.Port);
         Assert.Equal(ApiPortOption.Origin.Default, resolution.Origin);
+    }
+
+    /// <summary>
+    /// 0 means "the OS chooses", and it is honoured rather than treated as bad input:
+    /// the test assembly sets <c>JOCKEYBOX_API_PORT=0</c> so a test host can never bind
+    /// 17890 and answer the operator's plugin. LocalApiServer turns it into a real
+    /// ephemeral port and reports the one it bound.
+    /// </summary>
+    [Fact]
+    public void Zero_asks_the_os_for_a_port_instead_of_falling_back()
+    {
+        Assert.Equal(0, ApiPortOption.Resolve(new[] { "--api-port", "0" }, NoEnv).Port);
+        Assert.Equal(
+            0,
+            ApiPortOption.Resolve(Array.Empty<string>(), name => name == ApiPortOption.Variable ? "0" : null).Port);
     }
 
     [Fact]

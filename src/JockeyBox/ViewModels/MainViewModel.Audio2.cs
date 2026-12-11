@@ -446,7 +446,9 @@ public partial class MainViewModel
             addSound: async (path, url) => await AddSoundFromApiAsync(path, url),
             cueRouter: CreateCueApiRouter(),
             mixerRouter: CreateMixerApiRouter(),
-            jobRouter: _songJobs is null ? null : new JobApiRouter(_songJobs, _settings.ApiToken));
+            jobRouter: _songJobs is null ? null : new JobApiRouter(_songJobs, _settings.ApiToken),
+            endpointDirectory: AppPaths.Home);
+
 
         _songJobs?.ResumeOnBoot();
 

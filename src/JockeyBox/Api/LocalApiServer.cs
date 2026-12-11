@@ -35,6 +35,56 @@ public sealed class LocalApiServer : IDisposable
     public const int DefaultPort = 17890;
 
     /// <summary>
+    /// Ports that belong to the operator's live app and the plugin's fallback range.
+    /// A verification run must never bind one: a test host that took 17890 answered
+    /// the operator's Stream Deck plugin in place of their app, so every request
+    /// went to the wrong process.
+    /// </summary>
+    public static bool IsOperatorPort(int port) => port is >= 17890 and <= 17900;
+
+    /// <summary>
+    /// When true (the test assembly sets it once, from a module initializer), asking
+    /// for <see cref="IsOperatorPort"/> fails loudly instead of binding, and the
+    /// walk-up skips the reserved range. Off in every shipped path, because the app
+    /// legitimately binds 17890.
+    /// </summary>
+    public static bool RefuseOperatorPorts { get; set; }
+
+    /// <summary>
+    /// A port the OS just handed out on 127.0.0.1, read back and released so the
+    /// listener can take it. <c>Start(0)</c> means "let the OS choose": http.sys will
+    /// not accept a port-0 prefix, so the pick has to be made with a real socket.
+    /// </summary>
+    private static int ReserveEphemeralPort()
+    {
+        var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        probe.Start();
+        int port;
+        try
+        {
+            port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+        }
+        finally
+        {
+            probe.Stop();
+        }
+        return port;
+    }
+
+    /// <summary>True when <paramref name="directory"/> is <c>%APPDATA%\JockeyBox</c>.</summary>
+    private static bool IsLiveHome(string directory)
+    {
+        static string Normalize(string path)
+        {
+            try { return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch { return path; }
+        }
+
+        return string.Equals(Normalize(directory), Normalize(Tools.AppPaths.LiveHome),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Largest request body accepted. Every body on this surface is a name or a
     /// path; anything bigger is not a request this app knows how to answer.
     /// </summary>
@@ -55,6 +105,12 @@ public sealed class LocalApiServer : IDisposable
     private JobApiRouter? _jobRouter;
     private string _token = string.Empty;
     private Task? _loop;
+    private string? _endpointDirectory;
+    private readonly ApiRefusalLog _refusals = new();
+    private Timer? _refusalSweep;
+
+    /// <summary>How long one caller's refusals collapse into one counted line.</summary>
+    private static TimeSpan RefusalWindow => ApiRefusalLog.DefaultWindow;
 
     /// <summary>True while the listener is running.</summary>
     public bool IsRunning { get; private set; }
@@ -75,9 +131,28 @@ public sealed class LocalApiServer : IDisposable
         Func<string?, string?, Task<ApiAddResult>>? addSound = null,
         CueApiRouter? cueRouter = null,
         MixerApiRouter? mixerRouter = null,
-        JobApiRouter? jobRouter = null)
+        JobApiRouter? jobRouter = null,
+        string? endpointDirectory = null)
     {
         _token = token ?? string.Empty;
+
+        // The endpoint file is the operator's: it names the port and token their
+        // plugin must use. A test that published into the live home would point the
+        // plugin at a test host (every request then 401s), which is the second half
+        // of the 17890 incident. Refuse it by name rather than rely on the home
+        // override holding.
+        if (RefuseOperatorPorts && endpointDirectory is not null && IsLiveHome(endpointDirectory))
+        {
+            throw new InvalidOperationException(
+                $"refusing to publish the api endpoint into the live home '{endpointDirectory}': " +
+                "a test must use its own JOCKEYBOX_HOME");
+        }
+
+        _endpointDirectory = endpointDirectory;
+        // A token that changes while the listener is up must reach the file the
+        // clients read; otherwise the published endpoint goes stale.
+        if (IsRunning && _endpointDirectory != null)
+            ApiEndpointFile.Publish(Port, _token, _endpointDirectory);
         _padSource = padSource;
         _playPad = playPad;
         _stopAll = stopAll;
@@ -88,7 +163,11 @@ public sealed class LocalApiServer : IDisposable
         _jobRouter = jobRouter;
     }
 
-    /// <summary>Start listening on 127.0.0.1:<paramref name="port"/> (falls back to the next free port).</summary>
+    /// <summary>
+    /// Start listening on 127.0.0.1:<paramref name="port"/> (falls back to the next free port).
+    /// <paramref name="port"/> 0 asks the OS for an ephemeral port; the bound one is
+    /// <see cref="Port"/>. Tests use 0 so they can never land on the operator's port.
+    /// </summary>
     public bool Start(int port = DefaultPort)
     {
         if (IsRunning) return true;
@@ -98,9 +177,22 @@ public sealed class LocalApiServer : IDisposable
             return false;
         }
 
+        if (port == 0) port = ReserveEphemeralPort();
+
+        if (RefuseOperatorPorts && IsOperatorPort(port))
+        {
+            throw new InvalidOperationException(
+                $"refusing to bind {port}: ports 17890-17900 belong to the operator's live app " +
+                "and its Stream Deck plugin. A test must ask for 0 (ephemeral) or a port outside that range.");
+        }
+
         for (int attempt = 0; attempt < 12; attempt++)
         {
             int candidate = port + attempt;
+
+            // Never walk up into the operator's range either: a collision must move
+            // the test out of the way, not take the live app's port.
+            if (RefuseOperatorPorts && IsOperatorPort(candidate)) continue;
 
             // A fresh listener per attempt: once http.sys refuses a prefix, that
             // HttpListener instance stays unusable, so reusing it would make the
@@ -125,6 +217,16 @@ public sealed class LocalApiServer : IDisposable
             IsRunning = true;
             _loop = Task.Run(() => AcceptLoopAsync(_cts.Token));
             Log.Info($"local api listening on http://127.0.0.1:{candidate}/");
+
+            // The one place a client can learn the truth: the port actually bound
+            // and the token currently required. A client that reads it needs no
+            // pasted token and no restart when the token rotates.
+            if (_endpointDirectory != null)
+                ApiEndpointFile.Publish(candidate, _token, _endpointDirectory);
+
+            _refusalSweep = new Timer(
+                _ => FlushRefusalWindows(), null,
+                RefusalWindow, RefusalWindow);
 
             // Visible consequence, not an implicit one: with no token, anything
             // running as this user (including a page's local request, once it can
@@ -440,10 +542,37 @@ public sealed class LocalApiServer : IDisposable
     private static bool IsJson(HttpListenerRequest request) =>
         request.ContentType?.StartsWith(JsonContentType, StringComparison.OrdinalIgnoreCase) == true;
 
-    private static string Refuse(HttpListenerRequest request, int status, string reason)
+    private string Refuse(HttpListenerRequest request, int status, string reason)
     {
-        Log.Warn($"local api: refused {request.HttpMethod} {request.Url?.AbsolutePath} ({status}): {reason}");
+        string path = request.Url?.AbsolutePath ?? "/";
+        string address = request.RemoteEndPoint?.Address.ToString() ?? "local";
+        string remote = request.RemoteEndPoint?.ToString() ?? address;
+
+        var refusal = new ApiRefusal(
+            request.HttpMethod ?? "?", path, status, reason, address, remote, request.UserAgent);
+
+        foreach (string line in _refusals.Record(refusal, DateTime.UtcNow))
+            Log.Warn(line);
+
         return reason;
+    }
+
+    /// <summary>
+    /// Close every refusal window that has run out and log its count, so a client
+    /// that stops polling still reports how often it was refused.
+    /// </summary>
+    private void FlushRefusalWindows()
+    {
+        try
+        {
+            foreach (string line in _refusals.Flush(DateTime.UtcNow))
+                Log.Warn(line);
+        }
+        catch (Exception ex)
+        {
+            // A log sweep must never take the listener down.
+            Log.Warn($"local api: refusal summary failed: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -546,10 +675,13 @@ public sealed class LocalApiServer : IDisposable
 
     public void Dispose()
     {
+        try { _refusalSweep?.Dispose(); } catch { }
+        _refusalSweep = null;
         try { _cts.Cancel(); } catch { }
         try { _listener.Stop(); } catch { }
         try { _listener.Close(); } catch { }
         IsRunning = false;
+        if (_endpointDirectory != null) ApiEndpointFile.Remove(_endpointDirectory, Port);
 
         lock (_socketGate)
         {

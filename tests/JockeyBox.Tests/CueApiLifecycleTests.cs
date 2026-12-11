@@ -200,13 +200,33 @@ public sealed class CueApiLifecycleTests
         }
     }
 
-    /// <summary>A port the OS just handed out and we released, so it is almost certainly free.</summary>
+    /// <summary>
+    /// A port the OS just handed out and we released, so it is almost certainly free.
+    /// The walk-up and restart tests need the number in advance, which is why they
+    /// cannot ask <see cref="LocalApiServer.Start"/> for 0. It is checked against the
+    /// operator's range anyway: a helper that returned 17890 would put a test host on
+    /// the operator's app, and the point of this suite is that it cannot.
+    /// </summary>
     private static int FreePort()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port;
+            try
+            {
+                port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            }
+            finally
+            {
+                listener.Stop();
+            }
+
+            if (!LocalApiServer.IsOperatorPort(port)) return port;
+        }
+
+        throw new InvalidOperationException(
+            "the OS kept handing out a port in 17890-17900; refusing to hand one to a test");
     }
 }

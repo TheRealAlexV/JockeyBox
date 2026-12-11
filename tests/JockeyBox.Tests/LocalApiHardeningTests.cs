@@ -13,7 +13,9 @@ namespace JockeyBox.Tests;
 /// <summary>
 /// The listener's own refusals, over a real socket: a browser must not reach
 /// this surface, a body must not be unbounded, and a WebSocket is not a way
-/// around the token. Each test starts a server on a free loopback port.
+/// around the token. Each test asks for port 0 - the OS picks - and reads the
+/// bound port back, so a test host can never sit on 17890 and answer the
+/// operator's Stream Deck plugin.
 /// </summary>
 public sealed class LocalApiHardeningTests
 {
@@ -21,7 +23,7 @@ public sealed class LocalApiHardeningTests
     public async Task Websocket_without_a_token_is_refused_and_with_one_is_accepted()
     {
         using var server = NewServer(new FakeCueTarget(), token: "s3cret");
-        Assert.True(server.Start(FreePort()));
+        Assert.True(server.Start(0));
         string url = $"ws://127.0.0.1:{server.Port}/ws";
 
         using (var unauthorised = new ClientWebSocket())
@@ -47,7 +49,7 @@ public sealed class LocalApiHardeningTests
     {
         var target = new FakeCueTarget();
         using var server = NewServer(target);
-        Assert.True(server.Start(FreePort()));
+        Assert.True(server.Start(0));
         using var http = Client(server);
 
         var response = await http.PostAsync(
@@ -62,7 +64,7 @@ public sealed class LocalApiHardeningTests
     {
         var target = new FakeCueTarget();
         using var server = NewServer(target);
-        Assert.True(server.Start(FreePort()));
+        Assert.True(server.Start(0));
         using var http = Client(server);
 
         var request = new HttpRequestMessage(HttpMethod.Post, "cue/a/1/capture")
@@ -82,7 +84,7 @@ public sealed class LocalApiHardeningTests
     {
         var target = new FakeCueTarget();
         using var server = NewServer(target);
-        Assert.True(server.Start(FreePort()));
+        Assert.True(server.Start(0));
         using var http = Client(server);
 
         var response = await http.PostAsync("cue/a/1/capture", Json("{}"));
@@ -96,7 +98,7 @@ public sealed class LocalApiHardeningTests
     {
         var target = new FakeCueTarget();
         using var server = NewServer(target);
-        Assert.True(server.Start(FreePort()));
+        Assert.True(server.Start(0));
         using var http = Client(server);
 
         string big = new('x', (int)LocalApiServer.MaxBodyBytes + 1_000);
@@ -111,7 +113,7 @@ public sealed class LocalApiHardeningTests
     {
         var target = new FakeCueTarget();
         using var server = NewServer(target);
-        Assert.True(server.Start(FreePort()));
+        Assert.True(server.Start(0));
         using var http = Client(server);
 
         string big = new('y', (int)LocalApiServer.MaxBodyBytes + 1_000);
@@ -148,7 +150,7 @@ public sealed class LocalApiHardeningTests
             });
 
         using var _ = server;
-        Assert.True(server.Start(FreePort()));
+        Assert.True(server.Start(0));
         using var http = Client(server);
 
         string big = new('z', (int)LocalApiServer.MaxBodyBytes + 1_000);
@@ -168,7 +170,7 @@ public sealed class LocalApiHardeningTests
         try
         {
             using var server = NewServer(new FakeCueTarget());
-            Assert.True(server.Start(FreePort()));
+            Assert.True(server.Start(0));
         }
         finally
         {
@@ -176,6 +178,77 @@ public sealed class LocalApiHardeningTests
         }
 
         Assert.Contains(lines, line => line.Contains("no token configured", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Six_refusals_in_one_window_write_one_log_line()
+    {
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        string marker = "/" + Guid.NewGuid().ToString("N");
+        void Sink(string line)
+        {
+            if (line.Contains(marker, StringComparison.Ordinal)) lines.Enqueue(line);
+        }
+
+        Log.LineWritten += Sink;
+        try
+        {
+            using var server = NewServer(new FakeCueTarget(), token: "s3cret");
+            Assert.True(server.Start(0));
+            using var http = Client(server);
+
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                using var response = await http.GetAsync(marker);
+                Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            }
+
+            // Give the listener's tasks a moment to finish logging.
+            await Task.Delay(200);
+        }
+        finally
+        {
+            Log.LineWritten -= Sink;
+        }
+
+        string line = Assert.Single(lines);
+        Assert.Contains("refused GET", line);
+        Assert.Contains("(401)", line);
+        Assert.Contains("unauthorized", line);
+        Assert.DoesNotContain("x6", line);    // the count belongs to the window summary
+    }
+
+    [Fact]
+    public async Task A_valid_token_still_authenticates_over_http()
+    {
+        using var server = NewServer(new FakeCueTarget(), token: "s3cret");
+        Assert.True(server.Start(0));
+        using var http = Client(server);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "state");
+        request.Headers.Add("X-JockeyBox-Token", "s3cret");
+
+        using var response = await http.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_wrong_token_is_still_a_401_and_never_authenticates()
+    {
+        using var server = NewServer(new FakeCueTarget(), token: "s3cret");
+        Assert.True(server.Start(0));
+        using var http = Client(server);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "state");
+        request.Headers.Add("X-JockeyBox-Token", "not-the-token");
+        using var response = await http.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+
+        using var bearer = new HttpRequestMessage(HttpMethod.Get, "state");
+        bearer.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "not-the-token");
+        using var bearerResponse = await http.SendAsync(bearer);
+        Assert.Equal(HttpStatusCode.Unauthorized, bearerResponse.StatusCode);
     }
 
     private static LocalApiServer NewServer(FakeCueTarget target, string token = "")
@@ -200,12 +273,4 @@ public sealed class LocalApiHardeningTests
     private static StringContent Json(string body) =>
         new(body, Encoding.UTF8, "application/json");
 
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
-    }
 }
