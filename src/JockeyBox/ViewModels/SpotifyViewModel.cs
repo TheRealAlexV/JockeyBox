@@ -52,8 +52,22 @@ public partial class SpotifyViewModel : ObservableObject
     /// <summary>Streams auditions through yt-dlp | ffplay; owns no deck state.</summary>
     private readonly StreamPreviewTransport _stream;
 
-    /// <summary>Session cache of fetched playlists, so switching tabs is instant.</summary>
-    private readonly Dictionary<string, List<SourceTrack>> _trackCache = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Session cache of fetched playlists, so switching tabs is instant. Each entry
+    /// carries when it was fetched: the cache is a rendering shortcut, not a source of
+    /// truth, so it expires (<see cref="TrackCacheTtl"/>) and the API layer decides
+    /// from Spotify's <c>snapshot_id</c> whether a walk is actually needed.
+    /// </summary>
+    private readonly Dictionary<string, (List<SourceTrack> Tracks, DateTimeOffset FetchedUtc)> _trackCache =
+        new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How long the session's fetched rows are trusted. Within it, switching tabs costs
+    /// no request. After it, one metadata read per playlist decides whether the rows
+    /// changed - so an edit made on Spotify's own client appears without a manual
+    /// refresh and without ever waiting out the hours-long content TTL.
+    /// </summary>
+    private static readonly TimeSpan TrackCacheTtl = TimeSpan.FromMinutes(2);
 
     /// <summary>Set by the explicit refresh command; the next track load ignores cache freshness.</summary>
     private bool _forceLibraryRefresh;
@@ -349,12 +363,22 @@ public partial class SpotifyViewModel : ObservableObject
     [RelayCommand]
     private async Task RefreshAsync()
     {
-        // Explicit ask: refresh this listing now instead of waiting out the TTL.
-        // The walk runs off the UI thread, so the tab stays responsive.
+        // "Refresh" means the playlist in front of the operator. Marking every listing
+        // stale - the old behaviour - made the next open of each playlist re-walk it
+        // from page 1, so a one-playlist intent cost one walk per playlist visited.
+        if (SelectedPlaylist is { } info)
+        {
+            _api.InvalidatePlaylist(info.Id);
+            _trackCache.Remove(info.Id);
+            _forceLibraryRefresh = true;
+            await LoadTracksAsync(info).ConfigureAwait(true);
+            return;
+        }
+
         _api.InvalidateLibraryCache();
         _trackCache.Clear();
         _forceLibraryRefresh = true;
-        await InitializeAsync(forceReload: true);
+        await InitializeAsync(forceReload: true).ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -1180,8 +1204,9 @@ public partial class SpotifyViewModel : ObservableObject
         var force = _forceLibraryRefresh;
         _forceLibraryRefresh = false;
 
-        if (!force && _trackCache.TryGetValue(playlistId, out var cached))
-            return Reconcile(cached);
+        if (!force && _trackCache.TryGetValue(playlistId, out var cached)
+            && DateTimeOffset.UtcNow - cached.FetchedUtc < TrackCacheTtl)
+            return Reconcile(cached.Tracks);
 
         var list = isLiked
             ? force
@@ -1192,7 +1217,7 @@ public partial class SpotifyViewModel : ObservableObject
                 : await _api.GetPlaylistTracksAsync(playlistId, ct).ConfigureAwait(true);
 
         foreach (var track in list) track.PlaylistName = playlistName;
-        _trackCache[playlistId] = list;
+        _trackCache[playlistId] = (list, DateTimeOffset.UtcNow);
         return Reconcile(list);
     }
 

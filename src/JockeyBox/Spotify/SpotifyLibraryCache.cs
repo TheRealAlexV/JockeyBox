@@ -88,6 +88,26 @@ internal static class SpotifyLibraryCache
         }
     }
 
+    /// <summary>
+    /// Mark one listing stale (keep its rows). Used by "refresh this playlist": the
+    /// next read walks that playlist only, never every cached listing.
+    /// </summary>
+    public static void Invalidate(string key)
+    {
+        lock (Gate)
+        {
+            var file = ReadFile();
+            if (!file.Libraries.TryGetValue(key, out var snapshot)) return;
+
+            snapshot.Complete = false;
+            snapshot.PagesCompleted = 0;
+            snapshot.NextUrl = null;
+            snapshot.UpdatedUtc = DateTimeOffset.MinValue;
+            snapshot.SnapshotCheckedUtc = null;
+            WriteFile(file);
+        }
+    }
+
     /// <summary>Delete the cache file. Tests only.</summary>
     public static void Reset()
     {
@@ -157,6 +177,22 @@ internal sealed class SpotifyLibrarySnapshot
 
     /// <summary>True once the listing was walked to its last page.</summary>
     public bool Complete { get; set; }
+
+    /// <summary>
+    /// Spotify's <c>snapshot_id</c> for this playlist as of the last walk. It changes
+    /// on every add/remove/reorder, so one metadata read answers "are these rows still
+    /// the playlist?" without walking a single page. Empty for Liked Songs (no
+    /// snapshot id exists) and for snapshots written before the field existed, which
+    /// makes the first read after an upgrade refetch once and then stamp it.
+    /// </summary>
+    public string SnapshotId { get; set; } = "";
+
+    /// <summary>
+    /// When <see cref="SnapshotId"/> was last compared with Spotify. Bounds the
+    /// metadata probe to one request per playlist per TTL, so switching tabs does
+    /// not spend a request each time.
+    /// </summary>
+    public DateTimeOffset? SnapshotCheckedUtc { get; set; }
 
     public List<SpotifyCachedTrack> Tracks { get; set; } = new();
 

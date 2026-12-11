@@ -59,6 +59,14 @@ public sealed class SpotifyApi
 
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long a playlist's <c>snapshot_id</c> comparison is trusted. Inside it an
+    /// open costs zero requests; after it, one metadata read per playlist decides
+    /// whether a walk is needed. This is what makes an edit made on the Spotify side
+    /// visible without waiting out the hours-long content TTL.
+    /// </summary>
+    private static readonly TimeSpan PlaylistSnapshotTtl = TimeSpan.FromMinutes(2);
+
     /// <summary>Cache key for the synthetic Liked Songs listing.</summary>
     private const string LikedKey = "liked";
 
@@ -221,6 +229,99 @@ public sealed class SpotifyApi
     public void InvalidateLibraryCache() => SpotifyLibraryCache.Invalidate();
 
     /// <summary>
+    /// Mark one playlist stale so its next read refetches its items (rows stay
+    /// readable until then). The per-playlist half of a refresh: unlike
+    /// <see cref="InvalidateLibraryCache"/> it never makes every other cached
+    /// listing re-walk.
+    /// </summary>
+    public void InvalidatePlaylist(string playlistId) => SpotifyLibraryCache.Invalidate(playlistId);
+
+    /// <summary>
+    /// One cheap metadata read: the playlist's current <c>snapshot_id</c>, or null
+    /// when the quota gate is closed or the read failed. Never throws for an API
+    /// failure - the caller keeps serving the cached rows instead of spending a
+    /// walk on a probe that already failed.
+    /// </summary>
+    public async Task<string?> TryGetPlaylistSnapshotIdAsync(string playlistId, CancellationToken ct)
+    {
+        // A blocked quota short-circuits the probe exactly like it short-circuits the
+        // walk: no HTTP at all while the group is unavailable.
+        if (SpotifyQuota.TryGetBlocked(SpotifyQuota.WebApi, out _)) return null;
+
+        var url = $"{BaseUrl}/playlists/{Uri.EscapeDataString(playlistId)}?fields=snapshot_id";
+        try
+        {
+            using var doc = await TryGetJsonAsync(url, ct).ConfigureAwait(false);
+            return doc is not null
+                && doc.RootElement.TryGetProperty("snapshot_id", out var id)
+                && id.ValueKind == JsonValueKind.String
+                    ? id.GetString()
+                    : null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (SpotifyApiException ex)
+        {
+            Log.Debug($"Spotify playlist {playlistId}: snapshot probe failed ({ex.StatusCode}): {ex.Message}");
+            return null;
+        }
+        catch (HttpRequestException ex)
+        {
+            Log.Debug($"Spotify playlist {playlistId}: snapshot probe failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Decide whether the cached rows for <paramref name="key"/> may be shown without
+    /// a walk. At most one metadata request per <see cref="PlaylistSnapshotTtl"/>; an
+    /// <em>unchanged</em> snapshot has its check stamped. A changed one is only
+    /// reported - the remote id is returned for the walk to persist when (and only
+    /// when) it completes, never written here.
+    /// </summary>
+    private async Task<(bool Unchanged, string? RemoteId)> PlaylistSnapshotStateAsync(
+        string key, SpotifyLibrarySnapshot snapshot, CancellationToken ct)
+    {
+        if (snapshot.SnapshotCheckedUtc is { } checkedAt
+            && DateTimeOffset.UtcNow - checkedAt < PlaylistSnapshotTtl)
+        {
+            // The comparison already ran inside the window: no request this open.
+            return (true, snapshot.SnapshotId);
+        }
+
+        var remote = await TryGetPlaylistSnapshotIdAsync(key, ct).ConfigureAwait(false);
+        if (remote is null)
+        {
+            // Probe unavailable (quota gate, 403, network). Show the cached rows and do
+            // not start a walk: a failed probe must never cost a full item fetch.
+            snapshot.SnapshotCheckedUtc = DateTimeOffset.UtcNow;
+            SpotifyLibraryCache.Save(snapshot);
+            return (true, null);
+        }
+
+        var unchanged = string.Equals(remote, snapshot.SnapshotId, StringComparison.Ordinal);
+        if (unchanged)
+        {
+            // The comparison is current, and the id did not move, so stamping the check
+            // cannot mislabel anything: the rest of the TTL is answered locally.
+            snapshot.SnapshotCheckedUtc = DateTimeOffset.UtcNow;
+            SpotifyLibraryCache.Save(snapshot);
+        }
+
+        // A changed id is returned, never written here. The file may only learn it from
+        // a walk that actually completed: stamping it up front left Complete=true, the
+        // old rows and the new id on disk whenever the walk threw or was cancelled
+        // (a tab switch cancels the token), so every later open saw "unchanged" and
+        // served stale rows forever.
+        Log.Debug(unchanged
+            ? $"Spotify playlist {key}: snapshot unchanged ({remote}); {snapshot.Tracks.Count} cached rows."
+            : $"Spotify playlist {key}: snapshot changed ({snapshot.Tracks.Count} cached rows to replace).");
+        return (unchanged, remote);
+    }
+
+    /// <summary>
     /// Cache-first read shared by Liked Songs and playlists. Order matters:
     /// a quota block is answered from the snapshot without any HTTP, then a
     /// fresh snapshot is returned as-is, then a stale snapshot is returned while
@@ -241,6 +342,23 @@ public sealed class SpotifyApi
         }
 
         var snapshot = SpotifyLibraryCache.TryLoad(key);
+
+        // Playlists first: one metadata read answers "did Spotify change this?" even
+        // when the rows themselves landed minutes ago, so an edit made on the Spotify
+        // side shows up on the next open instead of after the content TTL.
+        if (!forceRefresh && !isLiked && snapshot is { Complete: true })
+        {
+            var (unchanged, remoteId) = await PlaylistSnapshotStateAsync(key, snapshot, ct).ConfigureAwait(false);
+            if (unchanged)
+            {
+                Log.Debug($"Spotify library {key}: {snapshot.Tracks.Count} cached tracks, snapshot current; no walk.");
+                return snapshot.ToTracks(playlistName);
+            }
+
+            // Known-changed: fetch the rows now, so this call returns the playlist as
+            // Spotify holds it. The probe already ran, so the walk does not repeat it.
+            return await RefreshLibraryAsync(key, playlistName, isLiked, ttl, ct, remoteId).ConfigureAwait(false);
+        }
 
         if (!forceRefresh && snapshot is { Complete: true }
             && DateTimeOffset.UtcNow - snapshot.UpdatedUtc < ttl)
@@ -290,7 +408,8 @@ public sealed class SpotifyApi
     /// quota stop does not re-spend 105 requests.
     /// </summary>
     private async Task<List<SourceTrack>> RefreshLibraryAsync(
-        string key, string? playlistName, bool isLiked, TimeSpan ttl, CancellationToken ct)
+        string key, string? playlistName, bool isLiked, TimeSpan ttl, CancellationToken ct,
+        string? snapshotId = null)
     {
         var loaded = SpotifyLibraryCache.TryLoad(key);
 
@@ -298,7 +417,30 @@ public sealed class SpotifyApi
             && !string.IsNullOrEmpty(loaded.NextUrl)
             && DateTimeOffset.UtcNow - loaded.UpdatedUtc <= ttl;
 
-        var snapshot = resuming ? loaded! : new SpotifyLibrarySnapshot { Key = key };
+        var snapshot = resuming
+            ? loaded!
+            : new SpotifyLibrarySnapshot { Key = key, SnapshotId = loaded?.SnapshotId ?? "" };
+
+        // The identity the walk in progress will end up owning. The changed-snapshot
+        // path already read it; a forced walk reads it here (one metadata request, not
+        // one per page). It is stamped only on the snapshot that completes below.
+        string? pendingSnapshotId = null;
+        if (!isLiked && !resuming)
+        {
+            pendingSnapshotId = snapshotId
+                ?? await TryGetPlaylistSnapshotIdAsync(key, ct).ConfigureAwait(false);
+        }
+
+        if (!resuming)
+        {
+            // Claim the file for this walk before the first page request. A cancel or a
+            // crash from here on leaves an incomplete snapshot (Complete=false), which
+            // the next open walks again, instead of the previous complete rows claiming
+            // to be current under an id they do not belong to.
+            snapshot.Complete = false;
+            snapshot.SnapshotCheckedUtc = DateTimeOffset.UtcNow;
+            SpotifyLibraryCache.Save(snapshot);
+        }
 
         var seen = new HashSet<string>(snapshot.Tracks.Select(t => t.Id), StringComparer.Ordinal);
         var pages = snapshot.PagesCompleted;
@@ -348,6 +490,13 @@ public sealed class SpotifyApi
                     snapshot.PagesCompleted = pages;
                     snapshot.NextUrl = GetNextUrl(page.RootElement);
                     snapshot.Complete = string.IsNullOrEmpty(snapshot.NextUrl);
+                    if (snapshot.Complete && !isLiked)
+                    {
+                        // Only a walk that reached the end may move the id: these rows
+                        // are the playlist as it is now, so the next probe can trust them.
+                        snapshot.SnapshotId = pendingSnapshotId ?? snapshot.SnapshotId;
+                        snapshot.SnapshotCheckedUtc = DateTimeOffset.UtcNow;
+                    }
                     snapshot.UpdatedUtc = DateTimeOffset.UtcNow;
                     SpotifyLibraryCache.Save(snapshot);
 
